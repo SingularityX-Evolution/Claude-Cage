@@ -10,6 +10,7 @@ import {
   Globe2,
   Monitor,
   MoreHorizontal,
+  Mail,
   Network,
   Palette,
   PanelLeftClose,
@@ -265,6 +266,8 @@ export function WorkspaceSidebar({
   plugins,
   onClaudeAccounts,
   claudeAccountsOpen,
+  onMessages,
+  messagesOpen,
   onClaudeWeb,
   onClaudeDesktop,
   defaultDesktopRunning,
@@ -436,6 +439,12 @@ export function WorkspaceSidebar({
           aria-current={claudeAccountsOpen ? "page" : undefined}>
           <UsersRound size={17} />{tr("Claude 账号管理")}
         </button>
+        {onMessages && (
+          <button className={`sidebar-link ${messagesOpen ? "selected" : ""}`} onClick={onMessages}
+            aria-current={messagesOpen ? "page" : undefined}>
+            <Mail size={17} />{tr("用户消息")}
+          </button>
+        )}
         {(plugins || onTailscale) && (
           <>
             <div className="sidebar-nav-divider" aria-hidden="true" />

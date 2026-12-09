@@ -1,0 +1,102 @@
+import { translate } from "./message-catalog.mjs";
+
+export const MAIL_POLL_INTERVAL_MS = 5000;
+
+const taskLabels = {
+  pending: "等待验证邮件",
+  mail_received: "已收到验证邮件",
+  expired: "已超时",
+  sync_failed: "同步失败",
+};
+
+export function mailStatusLabel(task) {
+  if (!task) return translate("尚未建立任务");
+  const base = translate(taskLabels[task.status] || "状态未知");
+  if (task.status === "mail_received" && task.folder) {
+    return translate("{0}（{1}）", base, task.folder === "SPAM" ? translate("垃圾邮件") : translate("收件箱"));
+  }
+  return base;
+}
+
+export function mailStatusTone(task) {
+  if (!task) return "idle";
+  if (task.status === "mail_received") return "received";
+  if (task.status === "expired" || task.status === "sync_failed" || task.error_kind) return "error";
+  return "pending";
+}
+
+export function mailStatusNotice(task) {
+  if (!task) return "";
+  if (task.timeout_message) return task.timeout_message;
+  if (task.error) return task.error;
+  if (task.status === "mail_received") return translate("邮件已到达。登录结果请以官方客户端为准。");
+  return "";
+}
+
+export function formatRemaining(ms) {
+  const seconds = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+  if (seconds === 0) return translate("已超时");
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return minutes > 0
+    ? translate("剩余 {0} 分 {1} 秒", minutes, rest)
+    : translate("剩余 {0} 秒", rest);
+}
+
+export function formatMailTime(milliseconds, language = "zh-CN") {
+  const value = Number(milliseconds);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  return new Intl.DateTimeFormat(language, {
+    month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+  }).format(new Date(value));
+}
+
+export function mailAccountName(account) {
+  const label = String(account?.label || "").trim();
+  if (label) return label;
+  if (account?.number) return translate("Claude 账号 {0}", account.number);
+  return translate("Claude 账号");
+}
+
+export function mailAccountInitial(account) {
+  const name = mailAccountName(account).trim();
+  return Array.from(name)[0] || "C";
+}
+
+export function mailMessagePath(accountID, messageID) {
+  return `/mail/accounts/${encodeURIComponent(String(accountID))}/messages/${encodeURIComponent(String(messageID))}`;
+}
+
+export function mailOpenLinkPath(accountID, messageID) {
+  return `${mailMessagePath(accountID, messageID)}/open-link`;
+}
+
+export function mailTaskPath(accountID) {
+  return `/mail/accounts/${encodeURIComponent(String(accountID))}/tasks`;
+}
+
+// The server is authoritative; this mirror keeps a malformed or active URI out
+// of the click handler before a request is made.
+export function isPlainWebLink(value) {
+  const raw = String(value || "").trim();
+  if (!raw || /\s/.test(raw)) return false;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+  if (parsed.username || parsed.password) return false;
+  return Boolean(parsed.hostname);
+}
+
+export function messageLinkTarget(event) {
+  const anchor = event.target?.closest?.("a[data-mail-link]");
+  if (!anchor) return "";
+  return anchor.getAttribute("href") || "";
+}
+
+export function mailNeedsService(state) {
+  return Boolean(state && !state.configured);
+}

@@ -1,0 +1,139 @@
+package workbench
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+)
+
+func TestMailWatchConfigRequiresTrustedServerValues(t *testing.T) {
+	lookup := func(values map[string]string) func(string) (string, bool) {
+		return func(key string) (string, bool) { value, ok := values[key]; return value, ok }
+	}
+	for name, values := range map[string]map[string]string{
+		"missing base":    {mailWatchTokenEnv: "token"},
+		"missing token":   {mailWatchBaseURLEnv: "https://mail.example.com"},
+		"credentials":     {mailWatchBaseURLEnv: "https://user:pass@mail.example.com", mailWatchTokenEnv: "token"},
+		"plain remote":    {mailWatchBaseURLEnv: "http://mail.example.com", mailWatchTokenEnv: "token"},
+		"query":           {mailWatchBaseURLEnv: "https://mail.example.com/?a=b", mailWatchTokenEnv: "token"},
+		"control in base": {mailWatchBaseURLEnv: "https://mail.example.com/a\x00b", mailWatchTokenEnv: "token"},
+	} {
+		if _, err := loadMailWatchConfig(lookup(values)); err == nil {
+			t.Fatalf("%s: unsafe configuration accepted", name)
+		}
+	}
+	config, err := loadMailWatchConfig(lookup(map[string]string{
+		mailWatchBaseURLEnv: "https://mail.example.com/",
+		mailWatchTokenEnv:   "  service-token  ",
+	}))
+	if err != nil || config.baseURL != "https://mail.example.com" || config.token != "service-token" {
+		t.Fatalf("valid configuration rejected: %+v %v", config, err)
+	}
+	if _, err := loadMailWatchConfig(lookup(map[string]string{
+		mailWatchBaseURLEnv: "http://127.0.0.1:19090",
+		mailWatchTokenEnv:   "token",
+	})); err != nil {
+		t.Fatal("loopback test service should be allowed")
+	}
+}
+
+func TestMailWatchClientUsesBearerAndKeepsErrorKinds(t *testing.T) {
+	var mu sync.Mutex
+	authorization := ""
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		authorization = r.Header.Get("Authorization")
+		requests++
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/tasks":
+			if r.Method != http.MethodPost {
+				t.Errorf("create method %s", r.Method)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"task-1","recipient":"test-recipient@example.com","started":1000,"expires":301000,"status":"pending","folder":""}`))
+		case "/v1/tasks/task-1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"task-1","recipient":"test-recipient@example.com","started":1000,"expires":301000,"status":"mail_received","folder":"SPAM"}`))
+		case "/v1/tasks/unauthorized":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/v1/tasks/unavailable":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client := newMailWatchClient(mailWatchConfig{baseURL: server.URL, token: "service-token"})
+	if err := client.Health(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	created, err := client.CreateTask(t.Context(), "test-recipient@example.com")
+	if err != nil || created.ID != "task-1" || created.Status != "pending" {
+		t.Fatalf("create: %+v %v", created, err)
+	}
+	received, err := client.GetTask(t.Context(), "task-1")
+	if err != nil || received.Status != "mail_received" || received.Folder != "SPAM" {
+		t.Fatalf("get: %+v %v", received, err)
+	}
+	if _, err := client.GetTask(t.Context(), "unauthorized"); !errors.Is(err, errMailWatchUnauthorized) {
+		t.Fatalf("401 not distinguished: %v", err)
+	}
+	if _, err := client.GetTask(t.Context(), "unavailable"); !errors.Is(err, errMailWatchUnavailable) {
+		t.Fatalf("503 not distinguished: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if authorization != "Bearer service-token" {
+		t.Fatalf("missing bearer authorization: %q", authorization)
+	}
+	if requests < 4 {
+		t.Fatalf("unexpected request count %d", requests)
+	}
+}
+
+func TestMailWatchClientRejectsRecipientMismatchAndRedirects(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("redirect target received a request")
+	}))
+	defer target.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/tasks":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"task-1","recipient":"other@example.com","started":1000,"expires":301000,"status":"pending"}`))
+		default:
+			http.Redirect(w, r, target.URL, http.StatusFound)
+		}
+	}))
+	defer server.Close()
+	client := newMailWatchClient(mailWatchConfig{baseURL: server.URL, token: "token"})
+	if _, err := client.CreateTask(t.Context(), "test-recipient@example.com"); err == nil {
+		t.Fatal("mismatched recipient accepted")
+	}
+	if err := client.Health(t.Context()); err == nil {
+		t.Fatal("redirected request accepted")
+	}
+}
+
+func TestMailWatchTaskValidation(t *testing.T) {
+	valid := []byte(`{"id":"task-1","recipient":"test-recipient@example.com","started":1000,"expires":301000,"status":"pending"}`)
+	if _, err := decodeMailTask(valid, "test-recipient@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{
+		`{"id":"../x","recipient":"test-recipient@example.com","started":1000,"expires":301000,"status":"pending"}`,
+		`{"id":"task-1","recipient":"test-recipient@example.com","started":0,"expires":301000,"status":"pending"}`,
+		`{"id":"task-1","recipient":"test-recipient@example.com","started":1000,"expires":301000,"status":"unknown"}`,
+		`{"id":"task-1","recipient":"test-recipient@example.com","started":1000,"expires":301000,"status":"mail_received","folder":"Trash"}`,
+	} {
+		if _, err := decodeMailTask([]byte(body), ""); err == nil {
+			t.Fatalf("invalid task accepted: %s", body)
+		}
+	}
+}

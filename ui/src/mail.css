@@ -1,0 +1,321 @@
+.mail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px;
+  color: var(--ink);
+}
+.mail-toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.mail-toolbar h2 {
+  margin: 0 0 4px;
+  font-size: 20px;
+  color: var(--strong);
+}
+.mail-toolbar p,
+.mail-account-header p,
+.mail-task p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.mail-toolbar .text-button,
+.mail-task-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.mail-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md, 10px);
+  background: var(--fill);
+  color: var(--muted);
+}
+.mail-banner.error {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
+  color: var(--danger);
+}
+.mail-layout {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.mail-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg, 14px);
+  background: var(--paper);
+}
+.mail-account {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 10px;
+  border: 0;
+  border-radius: var(--radius-md, 10px);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mail-account:hover {
+  background: var(--hover);
+}
+.mail-account.selected {
+  background: var(--accent-soft);
+}
+.mail-avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+.mail-account-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+.mail-account-copy strong,
+.mail-account-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mail-account-copy small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.mail-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+}
+.mail-account-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.mail-account-header h3 {
+  margin: 0 0 4px;
+  color: var(--strong);
+}
+.mail-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mail-task,
+.mail-detail,
+.mail-messages {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg, 14px);
+  background: var(--paper);
+}
+.mail-task {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mail-task.received {
+  border-color: color-mix(in srgb, var(--green) 40%, var(--line));
+}
+.mail-task.error {
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+}
+.mail-task-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.mail-status {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 1px 8px;
+  background: var(--fill);
+  color: var(--muted);
+  font-size: 12px;
+}
+.mail-status.received {
+  background: color-mix(in srgb, var(--green) 15%, transparent);
+  color: var(--green);
+}
+.mail-status.error {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+.mail-status.pending {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.mail-test-badge {
+  display: inline-flex;
+  margin-right: 6px;
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  padding: 0 7px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.mail-task-meta {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.mail-task-note,
+.mail-task-notice {
+  font-size: 12px;
+}
+.mail-task-notice {
+  color: var(--strong);
+}
+.mail-task-empty,
+.mail-empty {
+  color: var(--muted);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.mail-messages h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  color: var(--strong);
+}
+.mail-messages h4 span {
+  border-radius: 999px;
+  padding: 0 7px;
+  background: var(--fill);
+  color: var(--muted);
+  font-size: 12px;
+}
+.mail-messages ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mail-message-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 10px;
+  border: 0;
+  border-radius: var(--radius-md, 10px);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mail-message-row:hover,
+.mail-message-row.selected {
+  background: var(--hover);
+}
+.mail-message-subject {
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.mail-message-meta,
+.mail-message-preview {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.mail-message-preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mail-detail header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.mail-detail h3 {
+  margin: 0;
+  color: var(--strong);
+  overflow-wrap: anywhere;
+}
+.mail-detail dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.mail-detail dt {
+  color: var(--muted);
+  font-weight: 500;
+}
+.mail-detail dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.mail-body {
+  padding: 12px 0;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.mail-body a {
+  color: var(--link);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.mail-body pre {
+  white-space: pre-wrap;
+  font-family: var(--code-font-family);
+}
+.mail-detail footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-subtle, var(--line));
+  color: var(--muted);
+  font-size: 12px;
+}
+@media (max-width: 720px) {
+  .mail-layout {
+    grid-template-columns: 1fr;
+  }
+  .mail-accounts {
+    flex-direction: row;
+    overflow-x: auto;
+  }
+  .mail-account {
+    min-width: 180px;
+  }
+}

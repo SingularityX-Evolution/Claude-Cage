@@ -34,8 +34,12 @@ func (s *Server) startMonitors() {
 		return
 	}
 	ctx := s.lifetimeContextLocked()
-	s.monitors.Add(7)
+	s.monitors.Add(8)
 	s.mu.Unlock()
+	go func() {
+		defer s.monitors.Done()
+		s.mailController().run(ctx)
+	}()
 	go func() {
 		defer s.monitors.Done()
 		s.usage().watch(ctx, s.busy, func() (context.Context, bool) { return s.account.access() })
