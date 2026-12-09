@@ -127,9 +127,9 @@ func (m *mailTaskStore) create(ctx context.Context, accountID, recipient string,
 		return mailTask{}, err
 	}
 	if existing, ok := m.tasks[accountID]; ok && existing.Status == "pending" {
-		if !sameMailbox(existing.Recipient, recipient) {
+		if existing.Test != test || !sameMailbox(existing.Recipient, recipient) {
 			m.mu.Unlock()
-			return mailTask{}, errors.New("该账号已有进行中的邮件任务，请等待其结束")
+			return mailTask{}, errors.New("该账号已有另一类进行中的邮件任务，请等待其结束")
 		}
 		m.mu.Unlock()
 		return existing, nil
@@ -139,7 +139,13 @@ func (m *mailTaskStore) create(ctx context.Context, accountID, recipient string,
 	if m.service == nil {
 		return mailTask{}, errors.New("邮件服务尚未配置")
 	}
-	view, err := m.service.CreateTask(ctx, recipient)
+	var view mailTaskView
+	var err error
+	if test {
+		view, err = m.service.CreateTestTask(ctx, recipient)
+	} else {
+		view, err = m.service.CreateTask(ctx, recipient)
+	}
 	if err != nil {
 		return mailTask{}, err
 	}

@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -194,5 +195,36 @@ func TestMailTestTaskBindingPollsThroughRealClient(t *testing.T) {
 	}
 	if gets != 2 {
 		t.Fatalf("binding and poll GET count: %d", gets)
+	}
+}
+
+func TestMailWatchClientCreatesTestTaskAtTestEndpoint(t *testing.T) {
+	var mu sync.Mutex
+	path := ""
+	auth := ""
+	body := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		path, auth = r.URL.Path, r.Header.Get("Authorization")
+		mu.Unlock()
+		data, _ := io.ReadAll(r.Body)
+		body = string(data)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/test-tasks" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"test-1","recipient":"test-recipient@example.com","started":1700000000000,"expires":1700000300000,"status":"pending","folder":""}`))
+	}))
+	defer server.Close()
+	client := newMailWatchClient(mailWatchConfig{baseURL: server.URL, token: "service-token"})
+	task, err := client.CreateTestTask(t.Context(), "test-recipient@example.com")
+	if err != nil || task.ID != "test-1" || task.Status != "pending" {
+		t.Fatalf("test create: %+v %v", task, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if path != "/v1/test-tasks" || auth != "Bearer service-token" || body != `{"recipient":"test-recipient@example.com"}` {
+		t.Fatalf("contract mismatch: path=%q auth=%q body=%q", path, auth, body)
 	}
 }

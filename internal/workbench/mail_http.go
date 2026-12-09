@@ -205,14 +205,14 @@ func (s *Server) mailCreateTask(w http.ResponseWriter, r *http.Request) {
 	mailJSONStatus(w, http.StatusCreated, state)
 }
 
-// mailCreateTestTask binds a task ID that the trusted operator already created
-// with the Mini-side local start-test. It never calls POST /v1/tasks. The GET
-// response must match the requested ID and the server-owned mailbox for a
-// designated test account.
+// mailCreateTestTask starts an isolated test task through the Mini service's
+// POST /v1/test-tasks endpoint. The account and recipient come from the
+// server-side test mapping; a task_id is accepted only for the older
+// bind-known-ID compatibility path and is never required by the UI.
 func (s *Server) mailCreateTestTask(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		AccountID string `json:"account_id"`
-		TaskID    string `json:"task_id"`
+		TaskID    string `json:"task_id,omitempty"`
 	}
 	if !readJSON(w, r, &input) {
 		return
@@ -226,7 +226,7 @@ func (s *Server) mailCreateTestTask(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "邮件服务尚未配置", http.StatusServiceUnavailable)
 		return
 	}
-	if !validClaudeID(input.AccountID) || !validMailTaskID(input.TaskID) {
+	if !validClaudeID(input.AccountID) || input.TaskID != "" && !validMailTaskID(input.TaskID) {
 		http.Error(w, "账号或测试任务编号无效", http.StatusBadRequest)
 		return
 	}
@@ -245,12 +245,50 @@ func (s *Server) mailCreateTestTask(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	if _, err := controller.tasks.bindExisting(ctx, input.AccountID, input.TaskID, recipient); err != nil {
+	created := false
+	var err error
+	if input.TaskID != "" {
+		_, err = controller.tasks.bindExisting(ctx, input.AccountID, input.TaskID, recipient)
+	} else {
+		_, err = controller.tasks.create(ctx, input.AccountID, recipient, true)
+		created = true
+	}
+	if err != nil {
+		if created && (mailWatchStatus(err) == http.StatusNotFound || mailWatchStatus(err) == http.StatusMethodNotAllowed) {
+			http.Error(w, "mini 尚未部署测试创建接口（POST /v1/test-tasks 返回 "+itoaInt(mailWatchStatus(err))+"）", http.StatusNotImplemented)
+			return
+		}
 		mailWriteCreateError(w, err)
 		return
 	}
 	state, _ := controller.tasks.state(input.AccountID)
-	jsonReply(w, state)
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	mailJSONStatus(w, status, state)
+}
+
+func itoaInt(value int) string {
+	if value == 0 {
+		return "0"
+	}
+	negative := value < 0
+	if negative {
+		value = -value
+	}
+	var digits [20]byte
+	index := len(digits)
+	for value > 0 {
+		index--
+		digits[index] = byte('0' + value%10)
+		value /= 10
+	}
+	if negative {
+		index--
+		digits[index] = '-'
+	}
+	return string(digits[index:])
 }
 
 func mailWriteCreateError(w http.ResponseWriter, err error) {

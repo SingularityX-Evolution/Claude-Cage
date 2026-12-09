@@ -68,10 +68,10 @@ export function useMail(visible) {
       setBusy("");
     }
   }, [load]);
-  const bindTestTask = useCallback(async (accountID, taskID) => {
+  const createTestTask = useCallback(async (accountID) => {
     setBusy(accountID);
     try {
-      const task = await api("/mail/test-tasks", { account_id: accountID, task_id: taskID });
+      const task = await api("/mail/test-tasks", { account_id: accountID });
       await load();
       return task;
     } finally {
@@ -82,15 +82,14 @@ export function useMail(visible) {
     if (!isPlainWebLink(url)) throw new Error("只能打开邮件中的普通网页链接");
     return api(mailOpenLinkPath(accountID, messageID), { url });
   }, []);
-  return { state, error, busy, load, createTask, bindTestTask, openLink };
+  return { state, error, busy, load, createTask, createTestTask, openLink };
 }
 
 export function MailPanel({ visible = true, onStatus }) {
   const tr = useTranslation();
   const language = activeInterfaceLanguage();
-  const { state, error, busy, load, createTask, bindTestTask, openLink } = useMail(visible);
+  const { state, error, busy, load, createTask, createTestTask, openLink } = useMail(visible);
   const [selected, setSelected] = useState("");
-  const [testTaskID, setTestTaskID] = useState("");
   const [selectedMessage, setSelectedMessage] = useState("");
   const [message, setMessage] = useState(null);
   const [messageError, setMessageError] = useState("");
@@ -107,7 +106,6 @@ export function MailPanel({ visible = true, onStatus }) {
     if (!accounts.some((item) => item.account_id === selected)) {
       setSelected(accounts[0].account_id);
       setSelectedMessage("");
-      setTestTaskID("");
     }
   }, [state, selected, accounts]);
 
@@ -137,18 +135,12 @@ export function MailPanel({ visible = true, onStatus }) {
     }
   };
 
-  const bindKnownTestTask = async () => {
+  const startTestTask = async () => {
     if (!account) return;
-    const taskID = testTaskID.trim();
-    if (!taskID) {
-      setNotice(tr("请输入 mini start-test 返回的任务编号"));
-      return;
-    }
     setNotice("");
     try {
-      await bindTestTask(account.account_id, taskID);
-      setTestTaskID("");
-      setNotice(tr("已在服务端确认任务编号和收件人后绑定。"));
+      await createTestTask(account.account_id);
+      setNotice(tr("已向 mini 发起隔离测试任务，正在自动轮询。"));
     } catch (e) {
       setNotice(e.message);
     }
@@ -201,7 +193,7 @@ export function MailPanel({ visible = true, onStatus }) {
           {accounts.map((item) => (
             <button key={item.account_id} role="tab" aria-selected={account?.account_id === item.account_id}
               className={`mail-account ${account?.account_id === item.account_id ? "selected" : ""}`}
-              onClick={() => { setSelected(item.account_id); setSelectedMessage(""); setMessage(null); setNotice(""); setTestTaskID(""); }}>
+              onClick={() => { setSelected(item.account_id); setSelectedMessage(""); setMessage(null); setNotice(""); }}>
               <span className="mail-avatar" aria-hidden="true">{mailAccountInitial(item)}</span>
               <span className="mail-account-copy">
                 <strong>{mailAccountName(item)}</strong>
@@ -225,16 +217,10 @@ export function MailPanel({ visible = true, onStatus }) {
                 <div className="mail-task-actions">
                   {account.test_account ? (
                     state?.test_entry ? (
-                      <div className="mail-test-bind">
-                        <label htmlFor="mail-test-task-id">{tr("测试任务编号")}</label>
-                        <input id="mail-test-task-id" value={testTaskID}
-                          placeholder={tr("粘贴 mini start-test 返回的任务编号")}
-                          onChange={(event) => setTestTaskID(event.target.value)}
-                          spellCheck={false} autoComplete="off" />
-                        <button className="text-button" disabled={busy !== ""} onClick={bindKnownTestTask}>
-                          {tr("绑定测试任务")}
-                        </button>
-                      </div>
+                      <button className="primary" disabled={busy !== "" || !state?.configured}
+                        onClick={startTestTask}>
+                        <Mail size={15} />{tr("开始隔离测试任务")}
+                      </button>
                     ) : (
                       <small className="mail-task-note">{tr("测试入口未启用。")}</small>
                     )
@@ -263,7 +249,7 @@ export function MailPanel({ visible = true, onStatus }) {
                     <p className="mail-task-note">{tr("每 5 秒轮询同一个任务；断线恢复后仍保留该编号。")}</p>
                   )}
                   {account.task.test && (
-                    <p className="mail-task-note">{tr("任务由 mini 本机 start-test 创建，Cage 只绑定并确认编号与收件人。")}</p>
+                    <p className="mail-task-note">{tr("任务由 mini 测试接口创建，Cage 已取回 ID 并每 5 秒轮询。")}</p>
                   )}
                   {mailStatusNotice(account.task) && <p className="mail-task-notice">{mailStatusNotice(account.task)}</p>}
                 </article>

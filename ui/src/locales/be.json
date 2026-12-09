@@ -3762,5 +3762,8 @@
   "粘贴 mini start-test 返回的任务编号": "Paste the task ID returned by the mini local start-test",
   "绑定测试任务": "Bind test task",
   "测试入口未启用。": "The test entry is not enabled.",
-  "任务由 mini 本机 start-test 创建，Cage 只绑定并确认编号与收件人。": "The task was created by the mini local start-test; Cage only binds it and confirms the ID and recipient."
+  "任务由 mini 本机 start-test 创建，Cage 只绑定并确认编号与收件人。": "The task was created by the mini local start-test; Cage only binds it and confirms the ID and recipient.",
+  "开始隔离测试任务": "Start isolated test task",
+  "已向 mini 发起隔离测试任务，正在自动轮询。": "Started an isolated test task with the mini and polling automatically.",
+  "任务由 mini 测试接口创建，Cage 已取回 ID 并每 5 秒轮询。": "The task was created by the mini test endpoint; Cage has the ID and polls every 5 seconds."
 }

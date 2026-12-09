@@ -12,14 +12,16 @@ import (
 )
 
 type fakeMailWatch struct {
-	mu         sync.Mutex
-	task       mailTaskView
-	returnedID string
-	createErr  error
-	getErr     error
-	creates    int
-	gets       int
-	lastGetID  string
+	mu            sync.Mutex
+	task          mailTaskView
+	returnedID    string
+	createErr     error
+	testCreateErr error
+	getErr        error
+	creates       int
+	testCreates   int
+	gets          int
+	lastGetID     string
 }
 
 func (f *fakeMailWatch) Health(context.Context) error { return nil }
@@ -30,6 +32,18 @@ func (f *fakeMailWatch) CreateTask(_ context.Context, recipient string) (mailTas
 	f.creates++
 	if f.createErr != nil {
 		return mailTaskView{}, f.createErr
+	}
+	task := f.task
+	task.Recipient = recipient
+	return task, nil
+}
+
+func (f *fakeMailWatch) CreateTestTask(_ context.Context, recipient string) (mailTaskView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.testCreates++
+	if f.testCreateErr != nil {
+		return mailTaskView{}, f.testCreateErr
 	}
 	task := f.task
 	task.Recipient = recipient
@@ -65,6 +79,12 @@ func fakeCounts(service *fakeMailWatch) (creates, gets int, lastID string) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	return service.creates, service.gets, service.lastGetID
+}
+
+func fakeTestCount(service *fakeMailWatch) int {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	return service.testCreates
 }
 
 func TestMailTaskStorePersistsIDAcrossReload(t *testing.T) {
@@ -364,4 +384,56 @@ func TestMailIdentityFileValidatesAssignments(t *testing.T) {
 
 func writeFileForTest(path, data string) error {
 	return os.WriteFile(path, []byte(data), 0o600)
+}
+
+func TestMailTestTaskCreateUsesTestEndpoint(t *testing.T) {
+	profile := t.TempDir()
+	started := time.Unix(1700000000, 0)
+	service := newFakeMailWatch(started)
+	store := newMailTaskStore(profile, service)
+	store.now = func() time.Time { return started }
+	account := strings.Repeat("a", 24)
+	task, err := store.create(t.Context(), account, "test-recipient@example.com", true)
+	if err != nil || !task.Test || task.Status != "pending" {
+		t.Fatalf("test create: %+v %v", task, err)
+	}
+	if creates, _, _ := fakeCounts(service); creates != 0 {
+		t.Fatalf("test create used the formal task route: %d", creates)
+	}
+	if testCreates := fakeTestCount(service); testCreates != 1 {
+		t.Fatalf("test create count: %d", testCreates)
+	}
+	state, ok := store.state(account)
+	if !ok || state.ID != "task-1" || !state.Test {
+		t.Fatalf("test task not persisted: %+v", state)
+	}
+	service.mu.Lock()
+	service.task.Status = "mail_received"
+	service.task.Folder = "SPAM"
+	service.mu.Unlock()
+	store.pollOnce(t.Context())
+	state, _ = store.state(account)
+	if state.Status != "mail_received" || state.Folder != "SPAM" {
+		t.Fatalf("test task was not polled: %+v", state)
+	}
+}
+
+func TestMailTestTaskCreateMissingEndpointIsExplicit(t *testing.T) {
+	profile := t.TempDir()
+	started := time.Unix(1700000000, 0)
+	service := newFakeMailWatch(started)
+	service.testCreateErr = &mailWatchStatusError{status: 404}
+	store := newMailTaskStore(profile, service)
+	store.now = func() time.Time { return started }
+	account := strings.Repeat("a", 24)
+	_, err := store.create(t.Context(), account, "test-recipient@example.com", true)
+	if err == nil || mailWatchStatus(err) != 404 {
+		t.Fatalf("missing test endpoint error: %v", err)
+	}
+	if creates, _, _ := fakeCounts(service); creates != 0 {
+		t.Fatalf("missing test endpoint fell back to formal create: %d", creates)
+	}
+	if _, ok := store.state(account); ok {
+		t.Fatal("missing test endpoint persisted a task")
+	}
 }

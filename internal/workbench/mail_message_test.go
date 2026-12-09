@@ -307,3 +307,73 @@ func writeMailAccount(t *testing.T, s *Server, id string, browser bool) {
 		t.Fatal(err)
 	}
 }
+
+func TestMailHTTPTestEntryCreatesThroughMiniTestEndpoint(t *testing.T) {
+	s := testServer(t)
+	account := strings.Repeat("a", 24)
+	writeMailAccount(t, s, account, true)
+	service := newFakeMailWatch(testTime())
+	tasks := newMailTaskStore(s.profile, service)
+	tasks.now = func() time.Time { return testTime() }
+	s.mailCtl = &mailController{
+		configured:   true,
+		service:      service,
+		tasks:        tasks,
+		identities:   map[string]string{account: "test-recipient@example.com"},
+		testAccounts: map[string]bool{account: true},
+		testEntry:    true,
+		messages:     newMailMessageStore(s.profile),
+	}
+	response := request(s, "POST", "/api/mail/test-tasks", s.origin, `{"account_id":"`+account+`"}`, true)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("test task create: %d %s", response.Code, response.Body.String())
+	}
+	var task mailTaskState
+	if err := json.Unmarshal(response.Body.Bytes(), &task); err != nil || !task.Test || task.Status != "pending" {
+		t.Fatalf("test task response: %+v %v", task, err)
+	}
+	if creates, _, _ := fakeCounts(service); creates != 0 {
+		t.Fatalf("test entry used formal POST /v1/tasks: %d", creates)
+	}
+	if testCreates := fakeTestCount(service); testCreates != 1 {
+		t.Fatalf("test endpoint create count: %d", testCreates)
+	}
+	service.mu.Lock()
+	service.task.Status = "mail_received"
+	service.task.Folder = "INBOX"
+	service.mu.Unlock()
+	tasks.pollOnce(t.Context())
+	state, _ := tasks.state(account)
+	if state.Status != "mail_received" || state.Folder != "INBOX" {
+		t.Fatalf("created test task was not polled: %+v", state)
+	}
+}
+
+func TestMailHTTPTestEntryReportsMissingMiniEndpoint(t *testing.T) {
+	s := testServer(t)
+	account := strings.Repeat("a", 24)
+	writeMailAccount(t, s, account, true)
+	service := newFakeMailWatch(testTime())
+	service.testCreateErr = &mailWatchStatusError{status: http.StatusNotFound}
+	tasks := newMailTaskStore(s.profile, service)
+	tasks.now = func() time.Time { return testTime() }
+	s.mailCtl = &mailController{
+		configured:   true,
+		service:      service,
+		tasks:        tasks,
+		identities:   map[string]string{account: "test-recipient@example.com"},
+		testAccounts: map[string]bool{account: true},
+		testEntry:    true,
+		messages:     newMailMessageStore(s.profile),
+	}
+	response := request(s, "POST", "/api/mail/test-tasks", s.origin, `{"account_id":"`+account+`"}`, true)
+	if response.Code != http.StatusNotImplemented || !strings.Contains(response.Body.String(), "mini 尚未部署测试创建接口") {
+		t.Fatalf("missing endpoint response: %d %s", response.Code, response.Body.String())
+	}
+	if creates, _, _ := fakeCounts(service); creates != 0 {
+		t.Fatalf("missing endpoint fell back to formal task: %d", creates)
+	}
+	if _, ok := tasks.state(account); ok {
+		t.Fatal("missing endpoint persisted a task")
+	}
+}

@@ -3762,5 +3762,8 @@
   "粘贴 mini start-test 返回的任务编号": "Collez l’identifiant de tâche renvoyé par le start-test local du mini",
   "绑定测试任务": "Lier la tâche de test",
   "测试入口未启用。": "L’entrée de test n’est pas activée.",
-  "任务由 mini 本机 start-test 创建，Cage 只绑定并确认编号与收件人。": "La tâche a été créée par le start-test local du mini ; Cage la lie seulement et confirme l’identifiant et le destinataire."
+  "任务由 mini 本机 start-test 创建，Cage 只绑定并确认编号与收件人。": "La tâche a été créée par le start-test local du mini ; Cage la lie seulement et confirme l’identifiant et le destinataire.",
+  "开始隔离测试任务": "Démarrer la tâche de test isolée",
+  "已向 mini 发起隔离测试任务，正在自动轮询。": "Tâche de test isolée démarrée auprès du mini ; interrogation automatique en cours.",
+  "任务由 mini 测试接口创建，Cage 已取回 ID 并每 5 秒轮询。": "La tâche a été créée par l’interface de test du mini ; Cage a récupéré l’ID et l’interroge toutes les 5 secondes."
 }

@@ -92,6 +92,7 @@ type mailTaskView struct {
 type mailWatchService interface {
 	Health(context.Context) error
 	CreateTask(context.Context, string) (mailTaskView, error)
+	CreateTestTask(context.Context, string) (mailTaskView, error)
 	GetTask(context.Context, string) (mailTaskView, error)
 }
 
@@ -128,6 +129,19 @@ func (c *mailWatchClient) Health(ctx context.Context) error {
 
 func (c *mailWatchClient) CreateTask(ctx context.Context, recipient string) (mailTaskView, error) {
 	body, status, err := c.request(ctx, http.MethodPost, "/v1/tasks", map[string]string{"recipient": recipient})
+	if err != nil {
+		return mailTaskView{}, err
+	}
+	if status != http.StatusCreated && status != http.StatusOK {
+		return mailTaskView{}, statusError(status)
+	}
+	return decodeMailTask(body, recipient)
+}
+
+// CreateTestTask is the isolated pilot endpoint. The production task route
+// still uses POST /v1/tasks; this one is only called by the test-account entry.
+func (c *mailWatchClient) CreateTestTask(ctx context.Context, recipient string) (mailTaskView, error) {
+	body, status, err := c.request(ctx, http.MethodPost, "/v1/test-tasks", map[string]string{"recipient": recipient})
 	if err != nil {
 		return mailTaskView{}, err
 	}
@@ -192,9 +206,27 @@ func statusError(status int) error {
 		return errMailWatchUnavailable
 	}
 	if status < 200 || status >= 300 {
-		return fmt.Errorf("%w: status %d", errMailWatchRejected, status)
+		return &mailWatchStatusError{status: status}
 	}
 	return nil
+}
+
+type mailWatchStatusError struct {
+	status int
+}
+
+func (e *mailWatchStatusError) Error() string {
+	return fmt.Sprintf("%v: status %d", errMailWatchRejected, e.status)
+}
+
+func (e *mailWatchStatusError) Unwrap() error { return errMailWatchRejected }
+
+func mailWatchStatus(err error) int {
+	var statusErr *mailWatchStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.status
+	}
+	return 0
 }
 
 func decodeMailTask(data []byte, wantRecipient string) (mailTaskView, error) {

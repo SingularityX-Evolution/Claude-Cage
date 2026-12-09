@@ -72,21 +72,28 @@ service response. `expired` and its `五分钟内未检测到验证邮件` notic
 come only from the service. Reaching a mail state does not prove a Claude login;
 the official client confirms the login result.
 
-## Isolated test-task binding
+## Isolated test-task creation
 
-The test entry does not call `POST /v1/tasks`. A trusted operator creates the
-task with the Mini-side local `start-test`, then posts the known ID to:
+The test entry never calls the production `POST /v1/tasks` route. It calls the
+Mini service's isolated test endpoint:
 
 ```
-POST /api/mail/test-tasks
-{"account_id":"<server-designated test account>","task_id":"<mini start-test id>"}
+POST /v1/test-tasks
+{"recipient":"<server-assigned test mailbox>"}
 ```
 
-Cage performs `GET /v1/tasks/{id}`, requires the returned ID to equal the
-requested ID, and requires the returned recipient to equal that account's
-server-assigned mailbox. Only then does it bind and persist the task; subsequent
-polls use the same GET path and ID. A mismatch, an unlisted account, or a
-production task already active for that account is rejected.
+Mini reuses its local `start-test`, selects its configured fixed test sender and
+allowed recipient, and returns `201` with the same task structure as a normal
+task. Cage takes the account ID from the server-side test mapping, calls the
+test endpoint, validates the returned ID and recipient, persists the task, and
+polls `GET /v1/tasks/{id}` every five seconds. The UI starts this with one
+button; no task ID has to be entered.
+
+If Mini has not deployed the endpoint, Cage reports that the test creation
+endpoint is missing and does not fall back to a production task. The older
+known-ID binding remains available as an explicit compatibility field
+(`task_id`) but the UI no longer requires it. A non-test account, a recipient
+outside the server mapping, or an active task of the other kind is rejected.
 
 ## Authorized message copies
 
@@ -108,11 +115,13 @@ copies in the UI.
 
 ## Verification levels
 
-The local suite covers the service contract, known-ID binding through GET,
-production/test account separation, task transitions, service-authoritative
-terminal states, countdown-ended/pending-confirmation behavior, restart
-persistence, account isolation, `.eml` rendering, sanitization, and link
-navigation through an injected opener. A real cross-host run additionally
-requires the Mini start-test task, a real sender, and a real copy of the received
-message. Those are reported separately; a fixture, a local fake service, or a
-manually displayed window is not end-to-end success.
+The local suite covers the service contract, test-task creation through
+`POST /v1/test-tasks`, create-then-poll, missing-endpoint rejection without a
+formal-task fallback, known-ID binding compatibility, production/test account
+separation, task transitions, service-authoritative terminal states,
+countdown-ended/pending-confirmation behavior, restart persistence, account
+isolation, `.eml` rendering, sanitization, and link navigation through an
+injected opener. A real cross-host run additionally requires the deployed Mini
+test endpoint, a real sender, and a real copy of the received message. Those are
+reported separately; a fixture, a local fake service, or a manually displayed
+window is not end-to-end success.
