@@ -22,7 +22,6 @@ const (
 	mailWatchBaseURLEnv    = "LOCAL_MAIL_WATCH_BASE_URL"
 	mailWatchTokenEnv      = "LOCAL_MAIL_WATCH_TOKEN"
 	mailTestEntryEnv       = "CAGE_MAIL_TEST_ENTRY"
-	mailTestRecipientEnv   = "CAGE_MAIL_TEST_RECIPIENT"
 	mailWatchPollInterval  = 5 * time.Second
 	mailWatchTaskWindow    = 300 * time.Second
 	mailWatchTimeoutNotice = "五分钟内未检测到验证邮件"

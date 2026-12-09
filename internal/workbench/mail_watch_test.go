@@ -4,8 +4,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestMailWatchConfigRequiresTrustedServerValues(t *testing.T) {
@@ -135,5 +137,62 @@ func TestMailWatchTaskValidation(t *testing.T) {
 		if _, err := decodeMailTask([]byte(body), ""); err == nil {
 			t.Fatalf("invalid task accepted: %s", body)
 		}
+	}
+}
+
+func TestMailTestTaskBindingPollsThroughRealClient(t *testing.T) {
+	var mu sync.Mutex
+	status := "pending"
+	gets := 0
+	posts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer service-token" {
+			t.Errorf("missing bearer authorization: %q", r.Header.Get("Authorization"))
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/tasks":
+			posts++
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"should-not-exist","recipient":"test-recipient@example.com","started":1700000000000,"expires":1700000300000,"status":"pending"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/tasks/mini-task-9":
+			gets++
+			folder := ""
+			if status == "mail_received" {
+				folder = "INBOX"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"mini-task-9","recipient":"test-recipient@example.com","started":1700000000000,"expires":1700000300000,"status":"` + status + `","folder":"` + folder + `"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	started := time.Unix(1700000000, 0)
+	store := newMailTaskStore(t.TempDir(), newMailWatchClient(mailWatchConfig{baseURL: server.URL, token: "service-token"}))
+	store.now = func() time.Time { return started }
+	account := strings.Repeat("a", 24)
+	if _, err := store.bindExisting(t.Context(), account, "mini-task-9", "test-recipient@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if state, ok := store.state(account); !ok || state.Status != "pending" || !state.Test {
+		t.Fatalf("bind state: %+v", state)
+	}
+	mu.Lock()
+	status = "mail_received"
+	mu.Unlock()
+	store.pollOnce(t.Context())
+	state, _ := store.state(account)
+	if state.Status != "mail_received" || state.Folder != "INBOX" {
+		t.Fatalf("real-client poll state: %+v", state)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if posts != 0 {
+		t.Fatalf("binding used POST /v1/tasks: %d", posts)
+	}
+	if gets != 2 {
+		t.Fatalf("binding and poll GET count: %d", gets)
 	}
 }

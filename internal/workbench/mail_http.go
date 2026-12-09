@@ -15,22 +15,23 @@ import (
 // task states and sanitized message copies; it never sees the service address,
 // bearer token, raw headers or the identity file.
 type mailController struct {
-	configured    bool
-	configErr     string
-	service       mailWatchService
-	tasks         *mailTaskStore
-	identities    map[string]string
-	identityErr   string
-	testEntry     bool
-	testRecipient string
-	testErr       string
-	messages      *mailMessageStore
+	configured   bool
+	configErr    string
+	service      mailWatchService
+	tasks        *mailTaskStore
+	identities   map[string]string
+	identityErr  string
+	testEntry    bool
+	testAccounts map[string]bool
+	testErr      string
+	messages     *mailMessageStore
 }
 
 func newMailController(profile string, lookup func(string) (string, bool)) *mailController {
 	controller := &mailController{
-		identities: map[string]string{},
-		messages:   newMailMessageStore(profile),
+		identities:   map[string]string{},
+		testAccounts: map[string]bool{},
+		messages:     newMailMessageStore(profile),
 	}
 	if config, err := loadMailWatchConfig(lookup); err != nil {
 		controller.configErr = err.Error()
@@ -39,21 +40,19 @@ func newMailController(profile string, lookup func(string) (string, bool)) *mail
 		controller.service = newMailWatchClient(config)
 		controller.tasks = newMailTaskStore(profile, controller.service)
 	}
-	if identities, err := loadMailIdentities(profile); err != nil {
+	if identities, testAccounts, err := loadMailIdentities(profile); err != nil {
 		controller.identityErr = err.Error()
 	} else {
 		controller.identities = identities
+		controller.testAccounts = testAccounts
 	}
 	if lookup != nil {
 		enabled, _ := lookup(mailTestEntryEnv)
 		if enabled == "1" || strings.EqualFold(enabled, "true") {
-			recipient, _ := lookup(mailTestRecipientEnv)
-			recipient = strings.TrimSpace(recipient)
-			if validMailbox(recipient) {
-				controller.testEntry = true
-				controller.testRecipient = recipient
+			if len(controller.testAccounts) == 0 {
+				controller.testErr = "隔离测试入口需要服务端配置测试账号"
 			} else {
-				controller.testErr = "隔离测试入口缺少已配置的测试收件人"
+				controller.testEntry = true
 			}
 		}
 	}
@@ -77,12 +76,13 @@ func (s *Server) mailController() *mailController {
 }
 
 type mailAccountState struct {
-	AccountID string               `json:"account_id"`
-	Label     string               `json:"label"`
-	Number    uint32               `json:"number"`
-	Mailbox   string               `json:"mailbox,omitempty"`
-	Task      *mailTaskState       `json:"task,omitempty"`
-	Messages  []mailMessageSummary `json:"messages"`
+	AccountID   string               `json:"account_id"`
+	Label       string               `json:"label"`
+	Number      uint32               `json:"number"`
+	Mailbox     string               `json:"mailbox,omitempty"`
+	TestAccount bool                 `json:"test_account,omitempty"`
+	Task        *mailTaskState       `json:"task,omitempty"`
+	Messages    []mailMessageSummary `json:"messages"`
 }
 
 type mailStateView struct {
@@ -113,11 +113,12 @@ func (s *Server) mailState(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, account := range list.Accounts {
 		state := mailAccountState{
-			AccountID: account.ID,
-			Label:     mailAccountLabel(account),
-			Number:    account.Number,
-			Mailbox:   controller.identities[account.ID],
-			Messages:  controller.messages.list(account.ID),
+			AccountID:   account.ID,
+			Label:       mailAccountLabel(account),
+			Number:      account.Number,
+			Mailbox:     controller.identities[account.ID],
+			TestAccount: controller.testAccounts[account.ID],
+			Messages:    controller.messages.list(account.ID),
 		}
 		if controller.tasks != nil {
 			if task, ok := controller.tasks.state(account.ID); ok {
@@ -181,6 +182,10 @@ func (s *Server) mailCreateTask(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, controller.identityErr, http.StatusConflict)
 		return
 	}
+	if controller.testAccounts[accountID] {
+		http.Error(w, "测试账号不能用于生产邮件任务", http.StatusForbidden)
+		return
+	}
 	mailbox := controller.identities[accountID]
 	if mailbox == "" {
 		http.Error(w, "该账号尚未分配接收邮箱，请联系管理员", http.StatusForbidden)
@@ -200,9 +205,14 @@ func (s *Server) mailCreateTask(w http.ResponseWriter, r *http.Request) {
 	mailJSONStatus(w, http.StatusCreated, state)
 }
 
+// mailCreateTestTask binds a task ID that the trusted operator already created
+// with the Mini-side local start-test. It never calls POST /v1/tasks. The GET
+// response must match the requested ID and the server-owned mailbox for a
+// designated test account.
 func (s *Server) mailCreateTestTask(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		AccountID string `json:"account_id"`
+		TaskID    string `json:"task_id"`
 	}
 	if !readJSON(w, r, &input) {
 		return
@@ -216,22 +226,31 @@ func (s *Server) mailCreateTestTask(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "邮件服务尚未配置", http.StatusServiceUnavailable)
 		return
 	}
-	if !validClaudeID(input.AccountID) {
-		http.Error(w, "账号标识无效", http.StatusBadRequest)
+	if !validClaudeID(input.AccountID) || !validMailTaskID(input.TaskID) {
+		http.Error(w, "账号或测试任务编号无效", http.StatusBadRequest)
 		return
 	}
 	if _, err := s.mailAccount(input.AccountID); err != nil {
 		http.NotFound(w, r)
 		return
 	}
+	if !controller.testAccounts[input.AccountID] {
+		http.Error(w, "该账号不是服务端配置的测试账号", http.StatusForbidden)
+		return
+	}
+	recipient := controller.identities[input.AccountID]
+	if recipient == "" {
+		http.Error(w, "测试账号尚未分配服务端收件邮箱", http.StatusForbidden)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	if _, err := controller.tasks.create(ctx, input.AccountID, controller.testRecipient, true); err != nil {
+	if _, err := controller.tasks.bindExisting(ctx, input.AccountID, input.TaskID, recipient); err != nil {
 		mailWriteCreateError(w, err)
 		return
 	}
 	state, _ := controller.tasks.state(input.AccountID)
-	mailJSONStatus(w, http.StatusCreated, state)
+	jsonReply(w, state)
 }
 
 func mailWriteCreateError(w http.ResponseWriter, err error) {

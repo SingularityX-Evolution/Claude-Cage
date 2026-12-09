@@ -15,8 +15,7 @@ the browser.
 | --- | --- |
 | `LOCAL_MAIL_WATCH_BASE_URL` | Current administrator-configured service origin. HTTPS is required; plain HTTP is accepted only for loopback tests. |
 | `LOCAL_MAIL_WATCH_TOKEN` | Service-to-service bearer token. |
-| `CAGE_MAIL_TEST_ENTRY` | Set to `1` to expose the isolated test-task entry. Leave unset in production. |
-| `CAGE_MAIL_TEST_RECIPIENT` | Test recipient used only by that isolated entry. |
+| `CAGE_MAIL_TEST_ENTRY` | Set to `1` to expose the isolated test-task binding entry. Leave unset in production. |
 
 Changing the temporary tunnel hostname or the token is a configuration change
 followed by a workbench restart. A request never follows a redirect, so the
@@ -33,13 +32,20 @@ writes it. The UI only shows the assigned mailbox for that account.
   "version": 1,
   "accounts": {
     "000000000000000000000000": "recipient@example.com"
-  }
+  },
+  "test_accounts": [
+    "111111111111111111111111"
+  ]
 }
 ```
 
 The ordinary task route accepts an account ID, then reads the mailbox from this
 file. A caller cannot choose another recipient. The production task source is
-therefore the session plus the server-owned assignment.
+therefore the session plus the server-owned assignment. `test_accounts` is a
+server-side designation: those accounts are refused by the production task
+route, and the isolated test entry accepts only an account listed there and
+whose mailbox is also present in `accounts`. Public input never grants an
+account permission.
 
 ## Managed task state
 
@@ -52,11 +58,35 @@ provider contract is:
 - `GET /v1/tasks/{id}`
 
 The UI shows `pending`, `mail_received` (`INBOX` or `SPAM`), `expired`, and
-`sync_failed`. Tasks are polled every five seconds. Authentication failures and
-service outages are shown separately from a task result, and a task that is
-still pending after 300 seconds becomes `expired` with the notice
-`五分钟内未检测到验证邮件`. Reaching a mail state does not prove a Claude login;
+`sync_failed`. Tasks are polled every five seconds. Only `pending` tasks are
+polled; `mail_received`, `expired`, and `sync_failed` are terminal results and
+stop the watch while retaining the ID.
+
+The service is authoritative for the terminal state. If the five-minute
+countdown ends while the service still reports `pending`, Cage keeps the task
+and keeps querying the same ID; the UI shows that the countdown ended and the
+state is pending confirmation. A transport, authentication, or rejected-request
+error is not a `sync_failed` result: Cage keeps the original ID, records a
+visible error kind, and retries. `sync_failed` is accepted only from a successful
+service response. `expired` and its `五分钟内未检测到验证邮件` notice likewise
+come only from the service. Reaching a mail state does not prove a Claude login;
 the official client confirms the login result.
+
+## Isolated test-task binding
+
+The test entry does not call `POST /v1/tasks`. A trusted operator creates the
+task with the Mini-side local `start-test`, then posts the known ID to:
+
+```
+POST /api/mail/test-tasks
+{"account_id":"<server-designated test account>","task_id":"<mini start-test id>"}
+```
+
+Cage performs `GET /v1/tasks/{id}`, requires the returned ID to equal the
+requested ID, and requires the returned recipient to equal that account's
+server-assigned mailbox. Only then does it bind and persist the task; subsequent
+polls use the same GET path and ID. A mismatch, an unlisted account, or a
+production task already active for that account is rejected.
 
 ## Authorized message copies
 
@@ -78,9 +108,11 @@ copies in the UI.
 
 ## Verification levels
 
-The local suite covers the service contract, task transitions, restart
+The local suite covers the service contract, known-ID binding through GET,
+production/test account separation, task transitions, service-authoritative
+terminal states, countdown-ended/pending-confirmation behavior, restart
 persistence, account isolation, `.eml` rendering, sanitization, and link
 navigation through an injected opener. A real cross-host run additionally
 requires the Mini start-test task, a real sender, and a real copy of the received
-message. Those are reported separately; a fixture or a manually displayed window
-is not end-to-end success.
+message. Those are reported separately; a fixture, a local fake service, or a
+manually displayed window is not end-to-end success.

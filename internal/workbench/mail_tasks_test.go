@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,13 +12,14 @@ import (
 )
 
 type fakeMailWatch struct {
-	mu        sync.Mutex
-	task      mailTaskView
-	createErr error
-	getErr    error
-	creates   int
-	gets      int
-	recipient string
+	mu         sync.Mutex
+	task       mailTaskView
+	returnedID string
+	createErr  error
+	getErr     error
+	creates    int
+	gets       int
+	lastGetID  string
 }
 
 func (f *fakeMailWatch) Health(context.Context) error { return nil }
@@ -26,7 +28,6 @@ func (f *fakeMailWatch) CreateTask(_ context.Context, recipient string) (mailTas
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.creates++
-	f.recipient = recipient
 	if f.createErr != nil {
 		return mailTaskView{}, f.createErr
 	}
@@ -39,11 +40,16 @@ func (f *fakeMailWatch) GetTask(_ context.Context, id string) (mailTaskView, err
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.gets++
+	f.lastGetID = id
 	if f.getErr != nil {
 		return mailTaskView{}, f.getErr
 	}
 	task := f.task
-	task.ID = id
+	if f.returnedID != "" {
+		task.ID = f.returnedID
+	} else {
+		task.ID = id
+	}
 	return task, nil
 }
 
@@ -53,6 +59,12 @@ func newFakeMailWatch(started time.Time) *fakeMailWatch {
 		ID: "task-1", Recipient: "test-recipient@example.com",
 		Started: start, Expires: start + mailWatchTaskWindow.Milliseconds(), Status: "pending",
 	}}
+}
+
+func fakeCounts(service *fakeMailWatch) (creates, gets int, lastID string) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	return service.creates, service.gets, service.lastGetID
 }
 
 func TestMailTaskStorePersistsIDAcrossReload(t *testing.T) {
@@ -86,10 +98,7 @@ func TestMailTaskStoreReusesPendingAndIsolatesAccounts(t *testing.T) {
 	if _, err := store.create(t.Context(), a, "test-recipient@example.com", false); err != nil {
 		t.Fatal(err)
 	}
-	service.mu.Lock()
-	creates := service.creates
-	service.mu.Unlock()
-	if creates != 1 {
+	if creates, _, _ := fakeCounts(service); creates != 1 {
 		t.Fatalf("pending task was not reused: %d creates", creates)
 	}
 	if _, err := store.create(t.Context(), a, "other-recipient@example.com", false); err == nil {
@@ -143,19 +152,14 @@ func TestMailTaskStorePollTransitionsAndKeepsIDOnTransientErrors(t *testing.T) {
 	if state.Status != "mail_received" || state.Folder != "SPAM" || state.ErrorKind != "" {
 		t.Fatalf("received folder lost: %+v", state)
 	}
-	service.mu.Lock()
-	gets := service.gets
-	service.mu.Unlock()
+	_, gets, _ := fakeCounts(service)
 	store.pollOnce(t.Context())
-	service.mu.Lock()
-	after := service.gets
-	service.mu.Unlock()
-	if after != gets {
+	if _, after, _ := fakeCounts(service); after != gets {
 		t.Fatal("terminal task kept polling")
 	}
 }
 
-func TestMailTaskStoreTimeoutUsesRequiredNotice(t *testing.T) {
+func TestMailTaskStoreCountdownEndsWithoutLocalTerminalState(t *testing.T) {
 	profile := t.TempDir()
 	started := time.Unix(1700000000, 0)
 	now := started
@@ -168,13 +172,141 @@ func TestMailTaskStoreTimeoutUsesRequiredNotice(t *testing.T) {
 	}
 	now = started.Add(301 * time.Second)
 	state, ok := store.state(account)
-	if !ok || state.Status != "expired" || state.TimeoutMessage != "五分钟内未检测到验证邮件" || state.RemainingMS != 0 {
-		t.Fatalf("expired state: %+v", state)
+	if !ok || state.Status != "pending" || !state.CountdownEnded || state.RemainingMS != 0 || state.TimeoutMessage != "" {
+		t.Fatalf("local clock must not invent an expired terminal state: %+v", state)
 	}
 	store.pollOnce(t.Context())
 	state, _ = store.state(account)
-	if state.Status != "expired" || state.TimeoutMessage != "五分钟内未检测到验证邮件" {
-		t.Fatalf("poll did not persist expiry: %+v", state)
+	if state.Status != "pending" || !state.CountdownEnded || state.TimeoutMessage != "" {
+		t.Fatalf("a pending GET after the deadline is still pending: %+v", state)
+	}
+	service.mu.Lock()
+	service.task.Status = "expired"
+	service.task.Folder = ""
+	service.mu.Unlock()
+	store.pollOnce(t.Context())
+	state, _ = store.state(account)
+	if state.Status != "expired" || state.TimeoutMessage != "五分钟内未检测到验证邮件" || state.CountdownEnded {
+		t.Fatalf("the server terminal state was not adopted: %+v", state)
+	}
+	_, gets, _ := fakeCounts(service)
+	store.pollOnce(t.Context())
+	if _, after, _ := fakeCounts(service); after != gets {
+		t.Fatal("server terminal state kept polling")
+	}
+}
+
+func TestMailTaskStoreTransportErrorsAreNotSyncFailed(t *testing.T) {
+	profile := t.TempDir()
+	started := time.Unix(1700000000, 0)
+	now := started
+	service := newFakeMailWatch(started)
+	store := newMailTaskStore(profile, service)
+	store.now = func() time.Time { return now }
+	account := strings.Repeat("a", 24)
+	if _, err := store.create(t.Context(), account, "test-recipient@example.com", false); err != nil {
+		t.Fatal(err)
+	}
+	now = started.Add(301 * time.Second)
+	service.mu.Lock()
+	service.getErr = errMailWatchUnavailable
+	service.mu.Unlock()
+	store.pollOnce(t.Context())
+	state, _ := store.state(account)
+	if state.Status != "pending" || state.ErrorKind != "unavailable" || !state.CountdownEnded {
+		t.Fatalf("transport error invented a terminal state: %+v", state)
+	}
+	_, gets, _ := fakeCounts(service)
+	store.pollOnce(t.Context())
+	_, after, lastID := fakeCounts(service)
+	if after != gets+1 || lastID != "task-1" {
+		t.Fatalf("retry did not query the original ID: gets=%d after=%d id=%q", gets, after, lastID)
+	}
+	service.mu.Lock()
+	service.getErr = errors.New("unexpected GET rejection")
+	service.mu.Unlock()
+	store.pollOnce(t.Context())
+	state, _ = store.state(account)
+	if state.Status != "pending" || state.ErrorKind != "rejected" {
+		t.Fatalf("rejected GET was reported as sync_failed: %+v", state)
+	}
+	service.mu.Lock()
+	service.getErr = nil
+	service.task.Status = "sync_failed"
+	service.mu.Unlock()
+	store.pollOnce(t.Context())
+	state, _ = store.state(account)
+	if state.Status != "sync_failed" || state.ErrorKind != "sync_failed" {
+		t.Fatalf("real service sync_failed was not adopted: %+v", state)
+	}
+	_, gets, _ = fakeCounts(service)
+	store.pollOnce(t.Context())
+	if _, after, _ := fakeCounts(service); after != gets {
+		t.Fatal("real sync_failed terminal state kept polling")
+	}
+}
+
+func TestMailTestTaskBindingUsesGETAndKeepsProductionBoundary(t *testing.T) {
+	profile := t.TempDir()
+	started := time.Unix(1700000000, 0)
+	service := newFakeMailWatch(started)
+	store := newMailTaskStore(profile, service)
+	store.now = func() time.Time { return started }
+	account := strings.Repeat("a", 24)
+	task, err := store.bindExisting(t.Context(), account, "mini-task-9", "test-recipient@example.com")
+	if err != nil || task.ID != "mini-task-9" || !task.Test || task.Status != "pending" {
+		t.Fatalf("bind: %+v %v", task, err)
+	}
+	if creates, gets, lastID := fakeCounts(service); creates != 0 || gets != 1 || lastID != "mini-task-9" {
+		t.Fatalf("binding did not use only GET: creates=%d gets=%d id=%q", creates, gets, lastID)
+	}
+	service.mu.Lock()
+	service.task.Status = "mail_received"
+	service.task.Folder = "INBOX"
+	service.mu.Unlock()
+	store.pollOnce(t.Context())
+	state, _ := store.state(account)
+	if state.Status != "mail_received" || state.Folder != "INBOX" {
+		t.Fatalf("bound task was not polled through GET: %+v", state)
+	}
+	if _, gets, lastID := fakeCounts(service); gets != 2 || lastID != "mini-task-9" {
+		t.Fatalf("poll did not query the bound ID: gets=%d id=%q", gets, lastID)
+	}
+}
+
+func TestMailTestTaskBindingRejectsMismatches(t *testing.T) {
+	profile := t.TempDir()
+	started := time.Unix(1700000000, 0)
+	account := strings.Repeat("a", 24)
+	for name, prepare := range map[string]func(*fakeMailWatch){
+		"returned ID": func(service *fakeMailWatch) { service.returnedID = "other-task" },
+		"recipient":   func(service *fakeMailWatch) { service.task.Recipient = "other@example.com" },
+	} {
+		service := newFakeMailWatch(started)
+		prepare(service)
+		store := newMailTaskStore(t.TempDir(), service)
+		store.now = func() time.Time { return started }
+		if _, err := store.bindExisting(t.Context(), account, "mini-task-9", "test-recipient@example.com"); err == nil {
+			t.Fatalf("%s mismatch accepted", name)
+		}
+		if _, ok := store.state(account); ok {
+			t.Fatalf("%s mismatch persisted a task", name)
+		}
+		if creates, _, _ := fakeCounts(service); creates != 0 {
+			t.Fatalf("%s mismatch created a task", name)
+		}
+	}
+	service := newFakeMailWatch(started)
+	store := newMailTaskStore(profile, service)
+	store.now = func() time.Time { return started }
+	if _, err := store.create(t.Context(), account, "test-recipient@example.com", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.bindExisting(t.Context(), account, "task-1", "test-recipient@example.com"); err == nil {
+		t.Fatal("bound a production task as a test task")
+	}
+	if _, err := store.bindExisting(t.Context(), account, "task-2", "test-recipient@example.com"); err == nil {
+		t.Fatal("replaced an active production task with a test binding")
 	}
 }
 
@@ -193,18 +325,37 @@ func TestMailTaskStoreRejectsCorruptPersistenceWithoutLosingIt(t *testing.T) {
 func TestMailIdentityFileValidatesAssignments(t *testing.T) {
 	profile := t.TempDir()
 	path := filepath.Join(profile, mailIdentityFileName)
-	if err := writeFileForTest(path, `{"version":1,"accounts":{"`+strings.Repeat("a", 24)+`":"test-recipient@example.com"}}`); err != nil {
+	account := strings.Repeat("a", 24)
+	if err := writeFileForTest(path, `{"version":1,"accounts":{"`+account+`":"test-recipient@example.com"},"test_accounts":["`+account+`"]}`); err != nil {
 		t.Fatal(err)
 	}
-	identities, err := loadMailIdentities(profile)
-	if err != nil || identities[strings.Repeat("a", 24)] != "test-recipient@example.com" {
-		t.Fatalf("valid identity file: %v %v", identities, err)
+	identities, testAccounts, err := loadMailIdentities(profile)
+	if err != nil || identities[account] != "test-recipient@example.com" || !testAccounts[account] {
+		t.Fatalf("valid identity file: %v %v %v", identities, testAccounts, err)
 	}
 	if err := writeFileForTest(path, `{"version":1,"accounts":{"bad":"test-recipient@example.com"}}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadMailIdentities(profile); err == nil {
+	if _, _, err := loadMailIdentities(profile); err == nil {
 		t.Fatal("invalid account ID accepted")
+	}
+	if err := writeFileForTest(path, `{"version":1,"accounts":{},"test_accounts":["`+account+`"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadMailIdentities(profile); err == nil {
+		t.Fatal("test account without an assigned mailbox accepted")
+	}
+	if err := writeFileForTest(path, `{"version":1,"accounts":{"`+account+`":"test-recipient@example.com"},"test_accounts":["`+account+`","`+account+`"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadMailIdentities(profile); err == nil {
+		t.Fatal("duplicate test account accepted")
+	}
+	if err := writeFileForTest(path, `{"version":1,"accounts":{"`+account+`":"test-recipient@example.com","`+strings.Repeat("b", 24)+`":"TEST-RECIPIENT@example.com"}}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadMailIdentities(profile); err == nil {
+		t.Fatal("duplicate mailbox assignment accepted")
 	}
 	if validMailbox("Name <test-recipient@example.com>") || validMailbox("test-recipient@example") || validMailbox("") {
 		t.Fatal("invalid mailbox accepted")

@@ -11,6 +11,7 @@ const taskLabels = {
 
 export function mailStatusLabel(task) {
   if (!task) return translate("尚未建立任务");
+  if (task.status === "pending" && task.countdown_ended) return translate("倒计时结束，等待服务端确认");
   const base = translate(taskLabels[task.status] || "状态未知");
   if (task.status === "mail_received" && task.folder) {
     return translate("{0}（{1}）", base, task.folder === "SPAM" ? translate("垃圾邮件") : translate("收件箱"));
@@ -29,8 +30,15 @@ export function mailStatusNotice(task) {
   if (!task) return "";
   if (task.timeout_message) return task.timeout_message;
   if (task.error) return task.error;
+  if (task.status === "pending" && task.countdown_ended) return translate("五分钟窗口已结束，正在向服务端确认最终状态。");
   if (task.status === "mail_received") return translate("邮件已到达。登录结果请以官方客户端为准。");
   return "";
+}
+
+export function mailRemainingLabel(task) {
+  if (!task) return "";
+  if (task.countdown_ended) return translate("倒计时结束");
+  return formatRemaining(task.remaining_ms);
 }
 
 export function formatRemaining(ms) {

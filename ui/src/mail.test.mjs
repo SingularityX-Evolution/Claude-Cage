@@ -5,6 +5,7 @@ import {
   isPlainWebLink,
   mailMessagePath,
   mailOpenLinkPath,
+  mailRemainingLabel,
   mailStatusLabel,
   mailStatusNotice,
   mailStatusTone,
@@ -18,11 +19,16 @@ test("mail task states keep received folder, timeout and service errors distinct
   assert.equal(mailStatusLabel({ status: "mail_received", folder: "INBOX" }), "已收到验证邮件（收件箱）");
   assert.equal(mailStatusLabel({ status: "mail_received", folder: "SPAM" }), "已收到验证邮件（垃圾邮件）");
   assert.equal(mailStatusLabel({ status: "expired" }), "已超时");
+  assert.equal(mailStatusLabel({ status: "pending", countdown_ended: true }), "倒计时结束，等待服务端确认");
   assert.equal(mailStatusTone({ status: "mail_received" }), "received");
+  assert.equal(mailStatusTone({ status: "pending", countdown_ended: true }), "pending");
   assert.equal(mailStatusTone({ status: "pending", error_kind: "unauthorized" }), "error");
   assert.equal(mailStatusNotice({ status: "expired", timeout_message: "五分钟内未检测到验证邮件" }), "五分钟内未检测到验证邮件");
   assert.equal(mailStatusNotice({ status: "pending", error: "邮件服务暂时不可用，将自动重试" }), "邮件服务暂时不可用，将自动重试");
   assert.match(mailStatusNotice({ status: "mail_received" }), /官方客户端/);
+  assert.match(mailStatusNotice({ status: "pending", countdown_ended: true }), /服务端/);
+  assert.equal(mailRemainingLabel({ status: "pending", remaining_ms: 300000 }), "剩余 5 分 0 秒");
+  assert.equal(mailRemainingLabel({ status: "pending", remaining_ms: 0, countdown_ended: true }), "倒计时结束");
 });
 
 test("remaining time is rounded up and never negative", () => {

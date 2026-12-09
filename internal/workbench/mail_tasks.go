@@ -50,6 +50,7 @@ type mailTaskState struct {
 	Folder         string `json:"folder,omitempty"`
 	Test           bool   `json:"test,omitempty"`
 	RemainingMS    int64  `json:"remaining_ms"`
+	CountdownEnded bool   `json:"countdown_ended,omitempty"`
 	ErrorKind      string `json:"error_kind,omitempty"`
 	Error          string `json:"error,omitempty"`
 	TimeoutMessage string `json:"timeout_message,omitempty"`
@@ -125,8 +126,7 @@ func (m *mailTaskStore) create(ctx context.Context, accountID, recipient string,
 		m.mu.Unlock()
 		return mailTask{}, err
 	}
-	now := m.now()
-	if existing, ok := m.tasks[accountID]; ok && existing.Status == "pending" && now.UnixMilli() < existing.Expires {
+	if existing, ok := m.tasks[accountID]; ok && existing.Status == "pending" {
 		if !sameMailbox(existing.Recipient, recipient) {
 			m.mu.Unlock()
 			return mailTask{}, errors.New("该账号已有进行中的邮件任务，请等待其结束")
@@ -183,7 +183,7 @@ func (m *mailTaskStore) pollOnce(ctx context.Context) {
 	}
 	pending := make([]mailTask, 0, len(m.tasks))
 	for _, task := range m.tasks {
-		if task.Status == "pending" || task.Status == "sync_failed" {
+		if task.Status == "pending" {
 			pending = append(pending, task)
 		}
 	}
@@ -210,9 +210,9 @@ func (m *mailTaskStore) pollOnce(ctx context.Context) {
 				current.Failure = "unavailable"
 				changed = true
 			default:
-				current.Status = "sync_failed"
-				current.Folder = ""
-				current.Failure = "sync_failed"
+				// A rejected GET is not the service's terminal sync_failed
+				// result. Keep the existing task and retry the same ID.
+				current.Failure = "rejected"
 				changed = true
 			}
 		} else {
@@ -222,16 +222,80 @@ func (m *mailTaskStore) pollOnce(ctx context.Context) {
 			current.CheckedAt = now
 			changed = true
 		}
-		if current.Status == "pending" && now >= current.Expires {
-			current.Status = "expired"
-			current.Folder = ""
-		}
 		if changed {
 			m.tasks[task.AccountID] = current
 			_ = m.saveLocked()
 		}
 		m.mu.Unlock()
 	}
+}
+
+// bindExisting attaches an ID already created by the Mini-side local
+// start-test. It never creates a task. The service response must carry the
+// requested ID and the server-assigned mailbox for this account before any
+// local state is written.
+func (m *mailTaskStore) bindExisting(ctx context.Context, accountID, taskID, recipient string) (mailTask, error) {
+	if !validClaudeID(accountID) {
+		return mailTask{}, errors.New("账号标识无效")
+	}
+	if !validMailTaskID(taskID) {
+		return mailTask{}, errors.New("测试任务编号无效")
+	}
+	if !validMailbox(recipient) {
+		return mailTask{}, errors.New("收件邮箱无效")
+	}
+	if m.service == nil {
+		return mailTask{}, errors.New("邮件服务尚未配置")
+	}
+	view, err := m.service.GetTask(ctx, taskID)
+	if err != nil {
+		return mailTask{}, err
+	}
+	if view.ID != taskID {
+		return mailTask{}, errors.New("邮件服务返回的任务编号与绑定请求不一致")
+	}
+	if !sameMailbox(view.Recipient, recipient) {
+		return mailTask{}, errors.New("任务收件人与该账号的服务端分配收件人不一致")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.loadErr != nil {
+		return mailTask{}, m.loadErr
+	}
+	previous, hadPrevious := m.tasks[accountID]
+	if hadPrevious {
+		if previous.ID == taskID && !previous.Test {
+			return mailTask{}, errors.New("该任务不属于测试账号，拒绝绑定")
+		}
+		if previous.ID != taskID && !isTerminalMailStatus(previous.Status) {
+			return mailTask{}, errors.New("该账号已有进行中的邮件任务，请等待其结束")
+		}
+	}
+	task := mailTask{
+		ID:        view.ID,
+		AccountID: accountID,
+		Recipient: view.Recipient,
+		Started:   view.Started,
+		Expires:   view.Expires,
+		Status:    view.Status,
+		Folder:    view.Folder,
+		Test:      true,
+		CheckedAt: m.now().UnixMilli(),
+	}
+	m.tasks[accountID] = task
+	if err := m.saveLocked(); err != nil {
+		if hadPrevious {
+			m.tasks[accountID] = previous
+		} else {
+			delete(m.tasks, accountID)
+		}
+		return mailTask{}, errors.New("无法保存邮件任务，请检查配置目录")
+	}
+	return task, nil
+}
+
+func isTerminalMailStatus(status string) bool {
+	return status == "mail_received" || status == "expired" || status == "sync_failed"
 }
 
 func (m *mailTaskStore) run(ctx context.Context) {
@@ -260,18 +324,17 @@ func (m *mailTaskStore) state(accountID string) (mailTaskState, bool) {
 	}
 	now := m.now().UnixMilli()
 	status := task.Status
-	if status == "pending" && now >= task.Expires {
-		status = "expired"
-	}
+	countdownEnded := status == "pending" && now >= task.Expires
 	state := mailTaskState{
-		ID:          task.ID,
-		Recipient:   task.Recipient,
-		Started:     task.Started,
-		Expires:     task.Expires,
-		Status:      status,
-		Folder:      task.Folder,
-		Test:        task.Test,
-		RemainingMS: max(0, task.Expires-now),
+		ID:             task.ID,
+		Recipient:      task.Recipient,
+		Started:        task.Started,
+		Expires:        task.Expires,
+		Status:         status,
+		Folder:         task.Folder,
+		Test:           task.Test,
+		RemainingMS:    max(0, task.Expires-now),
+		CountdownEnded: countdownEnded,
 	}
 	if status == "mail_received" && state.Folder == "" {
 		state.Folder = task.Folder
@@ -286,6 +349,9 @@ func (m *mailTaskStore) state(accountID string) (mailTaskState, bool) {
 	case "unavailable":
 		state.ErrorKind = "unavailable"
 		state.Error = "邮件服务暂时不可用，将自动重试"
+	case "rejected":
+		state.ErrorKind = "rejected"
+		state.Error = "邮件服务拒绝了查询请求，将保留原编号重试"
 	case "sync_failed":
 		state.ErrorKind = "sync_failed"
 		state.Error = "邮件任务同步失败，请重新建立任务"
@@ -308,30 +374,43 @@ func (m *mailTaskStore) clear(accountID string) {
 // the trusted server assigned to it. The file is administrator-owned; no HTTP
 // route writes it and the browser never receives its path.
 type mailIdentityFile struct {
-	Version  int               `json:"version"`
-	Accounts map[string]string `json:"accounts"`
+	Version      int               `json:"version"`
+	Accounts     map[string]string `json:"accounts"`
+	TestAccounts []string          `json:"test_accounts,omitempty"`
 }
 
-func loadMailIdentities(profile string) (map[string]string, error) {
+// loadMailIdentities reads the administrator-owned mailbox map. A test account
+// is a separate server-side designation; the test entry can bind only to one
+// of those accounts and the ordinary task route refuses them.
+func loadMailIdentities(profile string) (map[string]string, map[string]bool, error) {
 	identities := map[string]string{}
+	testAccounts := map[string]bool{}
 	data, err := os.ReadFile(filepath.Join(profile, mailIdentityFileName))
 	if os.IsNotExist(err) {
-		return identities, nil
+		return identities, testAccounts, nil
 	}
 	if err != nil {
-		return identities, errors.New("邮件身份映射无法读取，请联系管理员")
+		return identities, testAccounts, errors.New("邮件身份映射无法读取，请联系管理员")
 	}
 	var file mailIdentityFile
 	if json.Unmarshal(data, &file) != nil || file.Version != 1 {
-		return identities, errors.New("邮件身份映射已损坏，请联系管理员")
+		return identities, testAccounts, errors.New("邮件身份映射已损坏，请联系管理员")
 	}
+	seenMailbox := map[string]bool{}
 	for id, mailbox := range file.Accounts {
-		if !validClaudeID(id) || !validMailbox(mailbox) {
-			return map[string]string{}, errors.New("邮件身份映射含无效记录，请联系管理员")
+		if !validClaudeID(id) || !validMailbox(mailbox) || seenMailbox[strings.ToLower(mailbox)] {
+			return map[string]string{}, map[string]bool{}, errors.New("邮件身份映射含无效或重复记录，请联系管理员")
 		}
+		seenMailbox[strings.ToLower(mailbox)] = true
 		identities[id] = mailbox
 	}
-	return identities, nil
+	for _, id := range file.TestAccounts {
+		if !validClaudeID(id) || identities[id] == "" || testAccounts[id] {
+			return map[string]string{}, map[string]bool{}, errors.New("邮件身份映射的测试账号无效，请联系管理员")
+		}
+		testAccounts[id] = true
+	}
+	return identities, testAccounts, nil
 }
 
 func validMailbox(raw string) bool {

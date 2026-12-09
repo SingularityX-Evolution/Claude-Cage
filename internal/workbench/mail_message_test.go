@@ -216,30 +216,62 @@ func TestMailHTTPCreatesTaskAndOpensOnlyMessageLinks(t *testing.T) {
 	}
 }
 
-func TestMailHTTPTestEntryIsHiddenUnlessConfigured(t *testing.T) {
+func TestMailHTTPTestEntryBindsKnownIDWithoutPOST(t *testing.T) {
 	s := testServer(t)
 	account := strings.Repeat("a", 24)
 	writeMailAccount(t, s, account, true)
 	service := newFakeMailWatch(testTime())
+	tasks := newMailTaskStore(s.profile, service)
+	tasks.now = func() time.Time { return testTime() }
 	s.mailCtl = &mailController{
-		configured: true,
-		service:    service,
-		tasks:      newMailTaskStore(s.profile, service),
-		messages:   newMailMessageStore(s.profile),
+		configured:   true,
+		service:      service,
+		tasks:        tasks,
+		identities:   map[string]string{account: "test-recipient@example.com"},
+		testAccounts: map[string]bool{account: true},
+		messages:     newMailMessageStore(s.profile),
 	}
-	response := request(s, "POST", "/api/mail/test-tasks", s.origin, `{"account_id":"`+account+`"}`, true)
+	body := `{"account_id":"` + account + `","task_id":"mini-task-9"}`
+	response := request(s, "POST", "/api/mail/test-tasks", s.origin, body, true)
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("test entry exposed without gate: %d", response.Code)
 	}
 	s.mailCtl.testEntry = true
-	s.mailCtl.testRecipient = "test-recipient@example.com"
-	response = request(s, "POST", "/api/mail/test-tasks", s.origin, `{"account_id":"`+account+`"}`, true)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("test entry: %d %s", response.Code, response.Body.String())
+	response = request(s, "GET", "/api/mail", "", "", true)
+	if response.Code != http.StatusOK {
+		t.Fatalf("mail state: %d %s", response.Code, response.Body.String())
+	}
+	var view mailStateView
+	if err := json.Unmarshal(response.Body.Bytes(), &view); err != nil || len(view.Accounts) != 1 || !view.Accounts[0].TestAccount {
+		t.Fatalf("test account boundary missing from state: %+v %v", view, err)
+	}
+	service.mu.Lock()
+	service.task.Recipient = "other@example.com"
+	service.mu.Unlock()
+	response = request(s, "POST", "/api/mail/test-tasks", s.origin, body, true)
+	if response.Code == http.StatusOK {
+		t.Fatal("recipient mismatch was bound")
+	}
+	service.mu.Lock()
+	service.task.Recipient = "test-recipient@example.com"
+	service.mu.Unlock()
+	response = request(s, "POST", "/api/mail/test-tasks", s.origin, body, true)
+	if response.Code != http.StatusOK {
+		t.Fatalf("test binding: %d %s", response.Code, response.Body.String())
 	}
 	var task mailTaskState
-	if err := json.Unmarshal(response.Body.Bytes(), &task); err != nil || !task.Test {
+	if err := json.Unmarshal(response.Body.Bytes(), &task); err != nil || !task.Test || task.ID != "mini-task-9" {
 		t.Fatalf("test task not marked: %+v %v", task, err)
+	}
+	if creates, _, _ := fakeCounts(service); creates != 0 {
+		t.Fatalf("test binding used POST /v1/tasks: %d creates", creates)
+	}
+	response = request(s, "POST", "/api/mail/accounts/"+account+"/tasks", s.origin, `{}`, true)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("test account entered the production task route: %d", response.Code)
+	}
+	if creates, _, _ := fakeCounts(service); creates != 0 {
+		t.Fatalf("production route created a task for a test account: %d creates", creates)
 	}
 }
 

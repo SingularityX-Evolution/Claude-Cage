@@ -319,3 +319,23 @@
     min-width: 180px;
   }
 }
+
+.mail-test-bind {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.mail-test-bind label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.mail-test-bind input {
+  min-width: 190px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--input);
+  color: var(--ink);
+  font: inherit;
+}
