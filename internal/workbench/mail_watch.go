@@ -341,7 +341,7 @@ func decodeMailTask(data []byte, wantRecipient string) (mailTaskView, error) {
 }
 
 func validMailTaskID(id string) bool {
-	if len(id) == 0 || len(id) > 128 {
+	if id == "" || id == "." || id == ".." || len(id) > 128 {
 		return false
 	}
 	for _, r := range id {

@@ -278,6 +278,13 @@ func (s *Server) newAccountDesktop(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	if employee, scoped := scopedEmployee(r.Context()); scoped {
+		owner := list.find(input.AccountID)
+		if owner == nil || owner.Source != "managed" || owner.DesktopInstanceID == "default" || !employee.authorized(input.AccountID) {
+			employeeDenied(w)
+			return
+		}
+	}
 	entry, err := list.createDesktop(input.AccountID)
 	if err == nil {
 		err = s.saveClaudeAccounts(list)
@@ -322,6 +329,10 @@ func (s *Server) updateAccountDesktopMetadata(w http.ResponseWriter, r *http.Req
 		requestError(w, err)
 		return
 	}
+	if employee, scoped := scopedEmployee(r.Context()); scoped && !employee.ownsDesktop(&list, id) {
+		employeeDenied(w)
+		return
+	}
 	entry, err := list.renameDesktop(id, *input.Label)
 	if errors.Is(err, os.ErrNotExist) {
 		http.NotFound(w, r)
@@ -360,6 +371,11 @@ func (s *Server) deleteAccountDesktop(w http.ResponseWriter, r *http.Request) {
 	m := &s.claudeAccounts
 	m.mu.Lock()
 	list, err := s.loadClaudeAccounts()
+	if e, scoped := scopedEmployee(r.Context()); scoped && (err != nil || !e.ownsDesktop(&list, id)) {
+		m.mu.Unlock()
+		employeeDenied(w)
+		return
+	}
 	exists := err == nil && list.hasDesktop(id)
 	remaining := 0
 	if err == nil {
@@ -526,6 +542,9 @@ func (s *Server) inspectDesktops(ctx context.Context) (map[string]desktopObserva
 // Called with the operation lock. Persist the new owner before using its route
 // or Code configuration, and close the old execution scope before rebinding it.
 func (s *Server) reconcileDesktops(ctx context.Context, observed map[string]desktopObservation) error {
+	if s.ssoService().config.enabled {
+		return nil
+	}
 	m := &s.claudeAccounts
 	m.mu.Lock()
 	list, err := s.loadClaudeAccounts()
@@ -610,12 +629,13 @@ func (s *Server) stopDesktopInstance(ctx context.Context, id string) error {
 }
 
 func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
+	employee, scoped := scopedEmployee(r.Context())
 	supported := s.accountDesktopsSupported()
 	observed := map[string]desktopObservation{}
 	if supported && s.vmRunning() {
 		// A list request during startup still returns the observed state. Only
 		// the lock holder may change an instance's owner or service.
-		canReconcile := s.op.TryLock()
+		canReconcile := !scoped && s.op.TryLock()
 		if canReconcile {
 			defer s.op.Unlock()
 		}
@@ -632,7 +652,7 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, v := range observed {
-		if v.Running {
+		if !scoped && v.Running {
 			s.watchDesktopLogins()
 			break
 		}
@@ -653,18 +673,25 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 		e.BrowserOnly = observed[id].BrowserOnly
 		instances = append(instances, e)
 	}
-	if list.hasDefaultDesktop() {
+	if !scoped && list.hasDefaultDesktop() {
 		add("default")
 	}
 	for _, a := range list.Accounts {
+		if scoped && (a.Source != "managed" || !employee.authorized(a.ID)) {
+			continue
+		}
 		e := desktopEntry{ID: a.ID, AccountID: a.ID, Number: a.Number, Label: a.Label, Dedicated: a.DesktopDedicatedNetwork || a.ProxyNodeID != "", Running: observed[a.DesktopInstanceID].Running}
 		accounts = append(accounts, e)
 		if a.DesktopInstanceID != "" && a.DesktopInstanceID != "default" {
 			add(a.DesktopInstanceID)
 		}
 	}
-	if list.PendingDesktop != "" {
+	if !scoped && list.PendingDesktop != "" {
 		add(list.PendingDesktop)
+	}
+	if scoped {
+		list.DesktopRedirects = nil
+		list.DefaultDesktopRemoved = false
 	}
 	jsonReply(w, map[string]any{"supported": supported, "accounts": accounts, "instances": instances, "redirects": list.DesktopRedirects, "default_removed": list.DefaultDesktopRemoved})
 }

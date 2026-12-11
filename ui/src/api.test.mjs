@@ -174,3 +174,16 @@ test("a new control address reconnects without sending a ticket to the old origi
   await assert.rejects(api("/stop", {}), /地址已更新/);
   assert.deepEqual(actions, ["refreshSession", "reconnect"]);
 });
+
+test("employee session expiry returns to SSO without renewing a launcher ticket", async t => {
+  const calls = [];
+  nativeRuntime(t, async path => {
+    calls.push(path);
+    return new Response("", {status:401, headers:{"X-Cage-SSO":"required"}});
+  }, () => { throw new Error("unexpected launcher renewal"); });
+  const events = [];
+  window.dispatchEvent = event => events.push(event.type);
+  await assert.rejects(api("/mail"), error => error.status === 401);
+  assert.deepEqual(calls, ["/api/mail"]);
+  assert.deepEqual(events, ["cage-sso-required"]);
+});

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -27,7 +26,8 @@ type mailController struct {
 	messages     *mailMessageStore
 }
 
-func newMailController(profile string, lookup func(string) (string, bool)) *mailController {
+func (s *Server) newMailController() *mailController {
+	profile, lookup := s.profile, s.lookupEnv
 	controller := &mailController{
 		identities:   map[string]string{},
 		testAccounts: map[string]bool{},
@@ -40,20 +40,18 @@ func newMailController(profile string, lookup func(string) (string, bool)) *mail
 		controller.service = newMailWatchClient(config)
 		controller.tasks = newMailTaskStore(profile, controller.service)
 	}
-	if identities, testAccounts, err := loadMailIdentities(profile); err != nil {
+	if mapping, err := s.mailIdentitySnapshot(); err != nil {
 		controller.identityErr = err.Error()
 	} else {
-		controller.identities = identities
-		controller.testAccounts = testAccounts
+		controller.identities = mapping.Accounts
+		controller.testAccounts = mapping.TestAccounts
 	}
-	if lookup != nil {
-		enabled, _ := lookup(mailTestEntryEnv)
-		if enabled == "1" || strings.EqualFold(enabled, "true") {
-			if len(controller.testAccounts) == 0 {
-				controller.testErr = "隔离测试入口需要服务端配置测试账号"
-			} else {
-				controller.testEntry = true
-			}
+	enabled, _ := lookup(mailTestEntryEnv)
+	if enabled == "1" || strings.EqualFold(enabled, "true") {
+		if len(controller.testAccounts) == 0 {
+			controller.testErr = "隔离测试入口需要服务端配置测试账号"
+		} else {
+			controller.testEntry = true
 		}
 	}
 	return controller
@@ -70,7 +68,7 @@ func (s *Server) mailController() *mailController {
 	s.mailMu.Lock()
 	defer s.mailMu.Unlock()
 	if s.mailCtl == nil {
-		s.mailCtl = newMailController(s.profile, os.LookupEnv)
+		s.mailCtl = s.newMailController()
 	}
 	return s.mailCtl
 }
@@ -112,6 +110,9 @@ func (s *Server) mailState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, account := range list.Accounts {
+		if !ssoMailAccount(r, account.ID) {
+			continue
+		}
 		state := mailAccountState{
 			AccountID:   account.ID,
 			Label:       mailAccountLabel(account),
@@ -215,6 +216,10 @@ func (s *Server) mailCreateTestTask(w http.ResponseWriter, r *http.Request) {
 		TaskID    string `json:"task_id,omitempty"`
 	}
 	if !readJSON(w, r, &input) {
+		return
+	}
+	if !ssoMailAccount(r, input.AccountID) {
+		employeeDenied(w)
 		return
 	}
 	controller := s.mailController()

@@ -1,0 +1,268 @@
+.sso-gate {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background:
+    radial-gradient(60% 42% at 50% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 72%),
+    var(--paper);
+  color: var(--ink);
+  padding: 24px;
+  overflow: auto;
+}
+
+.sso-gate--loading {
+  flex-direction: row;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.sso-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--strong);
+}
+
+.sso-brand img {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.sso-brand span {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+.sso-card {
+  width: min(100%, 420px);
+  margin: auto;
+  padding: 36px 32px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl, 18px);
+  background: var(--paper);
+  box-shadow: var(--shadow-md, 0 10px 30px rgb(0 0 0 / 0.08));
+  text-align: center;
+  animation: surface-enter 200ms var(--ease-out, ease-out);
+}
+
+.sso-badge {
+  width: 54px;
+  height: 54px;
+  margin: 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 16px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.sso-card h1 {
+  font-size: 24px;
+  font-weight: 620;
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+  margin: 18px 0 8px;
+  color: var(--strong);
+}
+
+.sso-intro {
+  color: var(--muted);
+  line-height: 1.6;
+  margin: 0 0 22px;
+  font-size: 14px;
+}
+
+.sso-error {
+  margin: 0 0 18px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #d9534f 34%, var(--line));
+  background: color-mix(in srgb, #d9534f 8%, transparent);
+  color: color-mix(in srgb, #b3261e 82%, var(--ink));
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: start;
+}
+
+.sso-login {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 11px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--paper);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 120ms ease, transform 120ms ease;
+}
+
+.sso-login:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.sso-login:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.sso-login:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.sso-retry {
+  margin-top: 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.sso-footnote {
+  margin: 18px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.sso-spin {
+  animation: sso-spin 900ms linear infinite;
+}
+
+@keyframes sso-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sso-shell {
+  min-height: 100dvh;
+}
+
+/* A small, always-visible employee badge so the signed-in identity and the
+   safe logout action are unambiguous on every workbench surface. */
+.sso-employee {
+  position: fixed;
+  top: 10px;
+  inset-inline-end: 12px;
+  z-index: 80;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 24px));
+  padding: 5px 6px 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--paper) 92%, transparent);
+  box-shadow: var(--shadow-sm, 0 4px 14px rgb(0 0 0 / 0.12));
+  backdrop-filter: blur(8px);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.sso-employee-avatar {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.sso-employee-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.sso-employee-text strong,
+.sso-employee-text small {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sso-employee-text strong {
+  font-weight: 600;
+  color: var(--strong);
+}
+
+.sso-employee-text small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.sso-employee-label {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.sso-employee-logout {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.sso-employee-logout:hover:not(:disabled) {
+  color: var(--strong);
+  border-color: var(--focus);
+}
+
+.sso-employee-logout:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+@media (max-width: 640px) {
+  .sso-employee-label,
+  .sso-employee-text small {
+    display: none;
+  }
+  .sso-card {
+    padding: 28px 20px;
+  }
+}
+
+.sso-workbench {
+  height: 100dvh;
+  overflow: auto;
+  padding: 56px clamp(16px, 4vw, 48px) 24px;
+}
+.sso-workbench > section { margin-bottom: 20px; }
+.sso-desktop { position: relative; display: flex; height: 65vh; }

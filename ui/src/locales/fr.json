@@ -3771,5 +3771,19 @@
   "重新同步正文": "Resynchroniser le corps",
   "已重新请求同步邮件正文。": "La resynchronisation du corps du courriel a été demandée.",
   "暂无本机可读的邮件副本。邮件到达后会自动同步正文。": "Aucune copie de courriel lisible sur cet ordinateur pour l'instant. Le corps sera synchronisé automatiquement à l'arrivée du courriel.",
-  "正文由受信邮件服务在到件后自动同步到本机；链接只会在该账号的 Cage 浏览器中打开。": "Le corps est synchronisé automatiquement sur cet ordinateur par le service de messagerie de confiance à l'arrivée du message ; les liens ne s'ouvrent que dans le Chromium Cage de ce compte."
+  "正文由受信邮件服务在到件后自动同步到本机；链接只会在该账号的 Cage 浏览器中打开。": "Le corps est synchronisé automatiquement sur cet ordinateur par le service de messagerie de confiance à l'arrivée du message ; les liens ne s'ouvrent que dans le Chromium Cage de ce compte.",
+  "正在读取登录状态…": "Lecture de l'état de connexion…",
+  "员工登录": "Connexion employé",
+  "请使用公司飞书账号登录 Cage 工作台。": "Connectez-vous à l'espace de travail Cage avec votre compte Feishu de l'entreprise.",
+  "单点登录尚未正确配置，请联系管理员。": "L'authentification unique n'est pas correctement configurée ; contactez l'administrateur.",
+  "使用飞书 / Casdoor 登录": "Se connecter avec Feishu / Casdoor",
+  "重新读取登录状态": "Relire l'état de connexion",
+  "登录后只会显示分配给你的 Claude 账号与收件邮箱。": "Après connexion, seuls les comptes Claude et les boîtes mail qui vous sont attribués s'affichent.",
+  "当前员工": "Employé actuel",
+  "该员工账号已被禁用，无法登录。": "Le compte de cet employé est désactivé ; connexion impossible.",
+  "该邮箱域名不在允许范围内。": "Le domaine de cet e-mail n'est pas autorisé.",
+  "该员工尚未分配 Claude 账号或收件邮箱，请联系管理员。": "Aucun compte Claude ni boîte mail n'est encore attribué à cet employé ; contactez l'administrateur.",
+  "登录请求已失效，请重新登录。": "La demande de connexion a expiré ; reconnectez-vous.",
+  "登录未获得授权。": "La connexion n'est pas autorisée.",
+  "登录服务暂时不可用，请稍后重试。": "Le service de connexion est temporairement indisponible ; réessayez plus tard."
 }

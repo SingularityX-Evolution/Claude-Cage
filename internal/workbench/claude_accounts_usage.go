@@ -30,6 +30,10 @@ type claudeUsageTarget struct {
 // leaving one slot available for an explicit refresh. Reading panel snapshots
 // can keep an existing batch alive but never starts another one.
 func (s *Server) startClaudePanelUsage(list claudeAccountList) {
+	s.startClaudePanelBatch(list, true)
+}
+
+func (s *Server) startClaudePanelBatch(list claudeAccountList, renew bool) {
 	if s.usageAvailability() != nil {
 		return
 	}
@@ -39,8 +43,10 @@ func (s *Server) startClaudePanelUsage(list claudeAccountList) {
 	}
 	m := &s.claudeAccounts
 	m.mu.Lock()
-	m.panelUntil = time.Now().Add(claudePanelLease)
 	if m.panelRunning {
+		if renew {
+			m.panelUntil = time.Now().Add(claudePanelLease)
+		}
 		m.mu.Unlock()
 		return
 	}
@@ -59,6 +65,7 @@ func (s *Server) startClaudePanelUsage(list claudeAccountList) {
 		m.mu.Unlock()
 		return
 	}
+	m.panelUntil = time.Now().Add(claudePanelLease)
 	m.panelRunning = true
 	m.mu.Unlock()
 	ctx, finish, err := s.beginActivity(epoch)

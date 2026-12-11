@@ -272,7 +272,7 @@ func (s *Server) restoreUpdatedDesktops(ctx context.Context, path string, pendin
 	if err == nil {
 		changed := false
 		for _, id := range ids {
-			if identity := pending[id]; identity != nil && list.DesktopRedirects[id] == "" {
+			if identity := pending[id]; identity != nil && !s.ssoService().config.enabled && list.DesktopRedirects[id] == "" {
 				// bindDesktop may request a restart to apply a changed native
 				// identity. Every closed desktop is restarted below, so the
 				// signal is intentionally not acted on separately here.

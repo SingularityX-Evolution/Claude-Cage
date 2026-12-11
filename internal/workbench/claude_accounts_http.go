@@ -43,7 +43,8 @@ type claudeAccountInput struct {
 }
 
 func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("panel") == "visible" {
+	_, scoped := scopedEmployee(r.Context())
+	if !scoped && r.URL.Query().Get("panel") == "visible" {
 		m := &s.claudeAccounts
 		m.mu.Lock()
 		if m.panelRunning {
@@ -56,6 +57,7 @@ func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	s.filterClaudePanelForEmployee(r, &view)
 	jsonReply(w, view)
 	s.pollClaudeAccounts(list)
 }
@@ -63,6 +65,9 @@ func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	var input claudeAccountInput
 	if !readJSON(w, r, &input) {
+		return
+	}
+	if !s.ssoAllowAccountMutation(w, r, input) {
 		return
 	}
 	var err error
@@ -79,11 +84,13 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 			requestError(w, viewErr)
 			return
 		}
-		s.startClaudePanelUsage(list)
+		_, scoped := scopedEmployee(r.Context())
+		s.startClaudePanelBatch(list, !scoped)
 		m := &s.claudeAccounts
 		m.mu.Lock()
 		view.UsagePanelRunning = m.panelRunning
 		m.mu.Unlock()
+		s.filterClaudePanelForEmployee(r, &view)
 		jsonReply(w, view)
 		return
 	case "refresh", "refresh_default":

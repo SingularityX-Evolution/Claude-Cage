@@ -27,6 +27,10 @@ func (s *Server) newAccountBrowser(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
+	if employee, scoped := scopedEmployee(r.Context()); scoped && !employee.authorized(input.AccountID) {
+		employeeDenied(w)
+		return
+	}
 	if !s.accountDesktopsSupported() {
 		http.Error(w, "此环境尚未支持账号浏览器", http.StatusNotImplemented)
 		return

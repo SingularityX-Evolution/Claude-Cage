@@ -13,12 +13,26 @@ import (
 )
 
 func (s *Server) listTerminals(w http.ResponseWriter, r *http.Request) {
-	jsonReply(w, s.terminalSummaries())
+	list := s.terminalSummaries()
+	if employee, scoped := scopedEmployee(r.Context()); scoped {
+		visible := make([]map[string]any, 0)
+		for _, row := range list {
+			if employee.ownsTerminal(row) {
+				visible = append(visible, row)
+			}
+		}
+		list = visible
+	}
+	jsonReply(w, list)
 }
 
 func (s *Server) newTerminal(w http.ResponseWriter, r *http.Request) {
 	var input terminalRequest
 	if !readJSON(w, r, &input) {
+		return
+	}
+	if employee, scoped := scopedEmployee(r.Context()); scoped && (input.Kind != "claude-login" || !employee.authorized(input.ClaudeAccountID)) {
+		employeeDenied(w)
 		return
 	}
 	session, err := s.createTerminal(input)
@@ -37,7 +51,18 @@ func (s *Server) newTerminal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) closeTerminal(w http.ResponseWriter, r *http.Request) {
-	if terminal := s.terminals.get(r.PathValue("id")); terminal != nil && !terminal.ended() {
+	terminal := s.terminals.get(r.PathValue("id"))
+	if !allowTerminal(w, r, terminal) {
+		return
+	}
+	if _, scoped := scopedEmployee(r.Context()); scoped {
+		// A completed login can be replaced under the same ID by an interactive
+		// shell. Close only the authenticated PTY object.
+		s.terminals.removeSession(terminal.id, terminal)
+		jsonReply(w, map[string]bool{"ok": true})
+		return
+	}
+	if terminal != nil && !terminal.ended() {
 		if id, _ := terminal.summary()["cli_session_id"].(string); id != "" {
 			if err := s.setSessionArchived(id, true, nil); errors.Is(err, os.ErrNotExist) {
 				s.terminals.remove(terminal.id)
@@ -55,6 +80,9 @@ func (s *Server) closeTerminal(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) terminalStream(w http.ResponseWriter, r *http.Request) {
 	session := s.terminals.get(r.PathValue("id"))
+	if !allowTerminal(w, r, session) {
+		return
+	}
 	if session == nil {
 		http.NotFound(w, r)
 		return

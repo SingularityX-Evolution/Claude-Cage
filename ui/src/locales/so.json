@@ -3771,5 +3771,19 @@
   "重新同步正文": "Dib u wada-shaqee jidhka",
   "已重新请求同步邮件正文。": "Dib u wada-shaqeynta jidhka iimaylka ayaa la codsaday.",
   "暂无本机可读的邮件副本。邮件到达后会自动同步正文。": "Weli ma jiraan nuqulo iimayl ah oo la akhriyi karo qalabkan. Marka iimaylku yimaado jidhka si otomaatig ah ayaa loo wada-shaqeyn doonaa.",
-  "正文由受信邮件服务在到件后自动同步到本机；链接只会在该账号的 Cage 浏览器中打开。": "Jidhka marka fariintu timaado waxaa si otomaatig ah qalabkan ugu wada-shaqeeya adeegga iimaylka la aamini karo; xiriiriyeyaashu waxay kaliya ku furmaan Chromium-ka Cage ee akoonkan."
+  "正文由受信邮件服务在到件后自动同步到本机；链接只会在该账号的 Cage 浏览器中打开。": "Jidhka marka fariintu timaado waxaa si otomaatig ah qalabkan ugu wada-shaqeeya adeegga iimaylka la aamini karo; xiriiriyeyaashu waxay kaliya ku furmaan Chromium-ka Cage ee akoonkan.",
+  "正在读取登录状态…": "Akhrinta xaaladda gelitaanka…",
+  "员工登录": "Gelitaanka shaqaalaha",
+  "请使用公司飞书账号登录 Cage 工作台。": "Ku gal Cage adigoo isticmaalaya akoonka Feishu ee shirkadda.",
+  "单点登录尚未正确配置，请联系管理员。": "Gelitaanka hal-ka ah si sax ah looma habayn, la xiriir maamulaha.",
+  "使用飞书 / Casdoor 登录": "Ku gal Feishu / Casdoor",
+  "重新读取登录状态": "Dib u akhri xaaladda gelitaanka",
+  "登录后只会显示分配给你的 Claude 账号与收件邮箱。": "Gelitaanka ka dib waxaa kaliya la muujinayaa akoonnada Claude iyo sanduuqyada iimaylka ee laguu qoondeeyay.",
+  "当前员工": "Shaqaalaha hadda",
+  "该员工账号已被禁用，无法登录。": "Akoonka shaqaalahan waa la joojiyay, lama geli karo.",
+  "该邮箱域名不在允许范围内。": "Domain-ka iimaylkan lama oggola.",
+  "该员工尚未分配 Claude 账号或收件邮箱，请联系管理员。": "Shaqaalahan weli lama qoondayn akoonno Claude ama sanduuq iimayl, la xiriir maamulaha.",
+  "登录请求已失效，请重新登录。": "Codsiga gelitaanka wuu dhacay, dib u gal.",
+  "登录未获得授权。": "Gelitaanka lama oggolayn.",
+  "登录服务暂时不可用，请稍后重试。": "Adeegga gelitaanka si ku meel gaar ah looma heli karo, mar dambe isku day."
 }

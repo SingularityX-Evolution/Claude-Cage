@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -408,44 +409,105 @@ func (m *mailTaskStore) clear(accountID string) {
 // mail identities map an already signed-in Cage account to the mailbox that
 // the trusted server assigned to it. The file is administrator-owned; no HTTP
 // route writes it and the browser never receives its path.
+//
+// Version 1 only maps managed account IDs to mailboxes. Version 2 adds the
+// employee list that scopes an authenticated SSO employee to the managed
+// accounts and assigned mailboxes they may use, while remaining readable for
+// existing version 1 deployments.
 type mailIdentityFile struct {
-	Version      int               `json:"version"`
-	Accounts     map[string]string `json:"accounts"`
-	TestAccounts []string          `json:"test_accounts,omitempty"`
+	Version      int                   `json:"version"`
+	Accounts     map[string]string     `json:"accounts"`
+	TestAccounts []string              `json:"test_accounts,omitempty"`
+	Employees    []ssoEmployeeIdentity `json:"employees,omitempty"`
+}
+
+type mailIdentityConfig struct {
+	Accounts     map[string]string
+	TestAccounts map[string]bool
+	Employees    []ssoEmployeeIdentity
 }
 
 // loadMailIdentities reads the administrator-owned mailbox map. A test account
 // is a separate server-side designation; the test entry can bind only to one
 // of those accounts and the ordinary task route refuses them.
 func loadMailIdentities(profile string) (map[string]string, map[string]bool, error) {
-	identities := map[string]string{}
-	testAccounts := map[string]bool{}
+	config, err := loadMailIdentityConfig(profile)
+	return config.Accounts, config.TestAccounts, err
+}
+
+// encoding/json normally accepts repeated object members and keeps the last
+// value. An assignment file must have just one interpretation by both readers.
+func uniqueMappingKeys(d *json.Decoder) bool {
+	token, err := d.Token()
+	if err != nil {
+		return false
+	}
+	opener, ok := token.(json.Delim)
+	if !ok {
+		return true
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		if opener == '{' {
+			key, err := d.Token()
+			name, ok := key.(string)
+			name = strings.ToLower(name)
+			if err != nil || !ok || seen[name] {
+				return false
+			}
+			seen[name] = true
+		}
+		if !uniqueMappingKeys(d) {
+			return false
+		}
+	}
+	_, err = d.Token()
+	return err == nil
+}
+
+func loadMailIdentityConfig(profile string) (mailIdentityConfig, error) {
+	config := mailIdentityConfig{Accounts: map[string]string{}, TestAccounts: map[string]bool{}}
 	data, err := os.ReadFile(filepath.Join(profile, mailIdentityFileName))
 	if os.IsNotExist(err) {
-		return identities, testAccounts, nil
+		return config, nil
 	}
 	if err != nil {
-		return identities, testAccounts, errors.New("邮件身份映射无法读取，请联系管理员")
+		return config, errors.New("邮件身份映射无法读取，请联系管理员")
 	}
 	var file mailIdentityFile
-	if json.Unmarshal(data, &file) != nil || file.Version != 1 {
-		return identities, testAccounts, errors.New("邮件身份映射已损坏，请联系管理员")
+	if json.Unmarshal(data, &file) != nil || (file.Version != 1 && file.Version != 2) {
+		return config, errors.New("邮件身份映射已损坏，请联系管理员")
+	}
+	if file.Version == 2 && !uniqueMappingKeys(json.NewDecoder(bytes.NewReader(data))) {
+		return mailIdentityConfig{}, errors.New("员工身份映射含重复字段，请联系管理员")
 	}
 	seenMailbox := map[string]bool{}
 	for id, mailbox := range file.Accounts {
 		if !validClaudeID(id) || !validMailbox(mailbox) || seenMailbox[strings.ToLower(mailbox)] {
-			return map[string]string{}, map[string]bool{}, errors.New("邮件身份映射含无效或重复记录，请联系管理员")
+			return mailIdentityConfig{Accounts: map[string]string{}, TestAccounts: map[string]bool{}}, errors.New("邮件身份映射含无效或重复记录，请联系管理员")
 		}
 		seenMailbox[strings.ToLower(mailbox)] = true
-		identities[id] = mailbox
+		config.Accounts[id] = mailbox
 	}
 	for _, id := range file.TestAccounts {
-		if !validClaudeID(id) || identities[id] == "" || testAccounts[id] {
-			return map[string]string{}, map[string]bool{}, errors.New("邮件身份映射的测试账号无效，请联系管理员")
+		if !validClaudeID(id) || config.Accounts[id] == "" || config.TestAccounts[id] {
+			return mailIdentityConfig{Accounts: map[string]string{}, TestAccounts: map[string]bool{}}, errors.New("邮件身份映射的测试账号无效，请联系管理员")
 		}
-		testAccounts[id] = true
+		config.TestAccounts[id] = true
 	}
-	return identities, testAccounts, nil
+	if file.Version != 2 && len(file.Employees) > 0 {
+		return mailIdentityConfig{}, errors.New("员工身份映射需要版本 2")
+	}
+	if err := validateSSOEmployees(file.Employees, config.Accounts, seenMailbox); err != nil {
+		return mailIdentityConfig{Accounts: map[string]string{}, TestAccounts: map[string]bool{}}, err
+	}
+	for _, employee := range file.Employees {
+		for _, account := range employee.Accounts {
+			config.Accounts[account.AccountID] = account.Mailbox
+		}
+	}
+	config.Employees = file.Employees
+	return config, nil
 }
 
 func validMailbox(raw string) bool {

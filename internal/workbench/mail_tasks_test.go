@@ -27,6 +27,7 @@ type fakeMailWatch struct {
 	originalErr    error
 	originals      int
 	lastOriginalID string
+	lastRecipient  string
 }
 
 func (f *fakeMailWatch) Health(context.Context) error { return nil }
@@ -35,6 +36,7 @@ func (f *fakeMailWatch) CreateTask(_ context.Context, recipient string) (mailTas
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.creates++
+	f.lastRecipient = recipient
 	if f.createErr != nil {
 		return mailTaskView{}, f.createErr
 	}
@@ -47,6 +49,7 @@ func (f *fakeMailWatch) CreateTestTask(_ context.Context, recipient string) (mai
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.testCreates++
+	f.lastRecipient = recipient
 	if f.testCreateErr != nil {
 		return mailTaskView{}, f.testCreateErr
 	}
