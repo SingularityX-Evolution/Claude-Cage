@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -375,5 +376,92 @@ func TestAccountEnvironmentLegacyBrowserDraftPromotion(t *testing.T) {
 	a := list.find(id)
 	if a.browserDraft() || a.Environment == nil || a.Environment.Timezone != "UTC" || a.ProxyNodeID != "" {
 		t.Fatal("legacy draft promotion must pin the environment and preserve the route")
+	}
+}
+
+func TestAccountEnvironmentTeamProxyInheritance(t *testing.T) {
+	for _, source := range []string{"environment", "file"} {
+		t.Run(source, func(t *testing.T) {
+			s := testServer(t)
+			node := strings.Repeat("c", 24)
+			team := teamEnvironment{accountEnvironment{Timezone: "UTC", Language: "en-US", RequireProxy: true}, node}
+			if source == "file" {
+				if err := writePrivate(filepath.Join(s.profile, "team-environment.json"), team); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				t.Setenv("CAGE_TEAM_PROXY_NODE_ID", node)
+				t.Setenv("CAGE_TEAM_REQUIRE_PROXY", "1")
+				t.Setenv("CAGE_TEAM_TIMEZONE", team.Timezone)
+				t.Setenv("CAGE_TEAM_LANGUAGE", team.Language)
+			}
+
+			legacy := []claudeAccount{
+				{ID: strings.Repeat("a", 24), Source: "managed"},
+				{ID: strings.Repeat("b", 24), Source: "managed", DesktopDedicatedNetwork: true},
+			}
+			if err := s.saveClaudeAccounts(claudeAccountList{Accounts: legacy}); err != nil {
+				t.Fatal(err)
+			}
+			// Stub the guest observation; keep the same route lookup as a real refresh.
+			s.claudeAccounts.probe = func(_ context.Context, id string) (claudeGuestSnapshot, error) {
+				_, err := s.boundGuestAccount(id, "")
+				return claudeGuestSnapshot{}, err
+			}
+			for _, a := range legacy {
+				wantMode := "environment"
+				if a.DesktopDedicatedNetwork {
+					wantMode = "dedicated"
+				}
+				t.Run(wantMode, func(t *testing.T) {
+					resp := request(s, "GET", "/api/claude-accounts/"+a.ID+"/environment", s.origin, "", true)
+					var summary accountEnvironmentView
+					if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &summary) != nil || summary != (accountEnvironmentView{team.Timezone, team.Language, wantMode}) {
+						t.Fatalf("unexpected environment summary: %d %+v", resp.Code, summary)
+					}
+					if cmd, err := s.routeAccountCommand(t.Context(), a.ID, "true"); err != nil || cmd == "" {
+						t.Fatalf("legacy route unavailable: %v", err)
+					}
+					call := s.claudeAccounts.claim(a.ID)
+					s.runClaudeRefresh(t.Context(), a.ID, a.ID, call, false)
+					if call.err != nil {
+						t.Fatal(call.err)
+					}
+					list, err := s.loadClaudeAccounts()
+					if err != nil {
+						t.Fatal(err)
+					}
+					saved := list.find(a.ID)
+					if saved == nil || saved.CheckedAt == 0 || saved.Environment != nil || saved.ProxyNodeID != "" || saved.DesktopDedicatedNetwork != a.DesktopDedicatedNetwork {
+						t.Fatal("refresh did not preserve legacy route and environment")
+					}
+				})
+			}
+
+			draft, err := s.selectClaudeAccount("", true, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			list, err := s.loadClaudeAccounts()
+			if err != nil {
+				t.Fatal(err)
+			}
+			newID, err := s.configureAccountBrowser(t.Context(), &list, "", "New", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.saveClaudeAccounts(list); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{draft.ID, newID} {
+				account, err := s.accountForRoute(id)
+				if err != nil || account.Environment == nil || !account.Environment.RequireProxy || account.ProxyNodeID != node {
+					t.Fatalf("admission failed to pin required team route: %v", err)
+				}
+				if cmd, err := s.routeAccountCommand(t.Context(), id, "true"); err == nil || cmd != "" {
+					t.Fatal("unavailable required proxy allowed a launch")
+				}
+			}
+		})
 	}
 }

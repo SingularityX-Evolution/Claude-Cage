@@ -51,6 +51,19 @@ export function formatCDPDiagnostic(error) {
   return message.replace(cdpMethodPattern, "$1/$2");
 }
 
+function canonicalLoginLanguage(value) {
+  if (value === undefined || value === "") return;
+  if (typeof value === "string" && value.length <= 63 && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(value)) {
+    try {
+      const [canonical] = Intl.getCanonicalLocales(value);
+      if (canonical.toLowerCase() === value.toLowerCase()) return canonical;
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+    }
+  }
+  throw new Error("Invalid account language");
+}
+
 // A login controls only its own targets. Even in a regular profile, redirects
 // and popup URLs must never expose codes or state to the controller.
 export class LoginBrowser {
@@ -96,11 +109,7 @@ export class LoginBrowser {
     const key = account || route;
     if (key && !/^[a-f0-9]{24}$/.test(key)) throw new Error("授权账号无效");
     if (route && !/^[a-f0-9]{24}$/.test(route)) throw new Error("账号出口无效");
-    const preferLanguage = key && language;
-    if (preferLanguage && (typeof language !== "string" || language.length > 63 ||
-        !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(language) || Intl.getCanonicalLocales(language)[0] !== language)) {
-      throw new Error("Invalid account language");
-    }
+    const preferredLanguage = key && canonicalLoginLanguage(language);
     let stage = "finish-previous";
     let profile, proxy, createdProfile = false;
     const profileKey = key ? (route || "shared") + ":" + key : "";
@@ -143,10 +152,10 @@ export class LoginBrowser {
       this.targets.set(targetId, entry);
       stage = "activate-target";
       const sessionId = await activate({ targetId, ...context, type: "page", url: url.href });
-      if (preferLanguage) {
+      if (preferredLanguage) {
         stage = "account-language";
         await this.cdp("Network.enable", {}, sessionId, this.commandTimeout);
-        await this.cdp("Network.setExtraHTTPHeaders", { headers: { "Accept-Language": language } }, sessionId, this.commandTimeout);
+        await this.cdp("Network.setExtraHTTPHeaders", { headers: { "Accept-Language": preferredLanguage } }, sessionId, this.commandTimeout);
       }
       stage = "navigate";
       await this.navigate(url.href, sessionId);

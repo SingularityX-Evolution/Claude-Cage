@@ -257,11 +257,25 @@ test("account login requests use their selected language before navigation", asy
   });
   t.after(() => browser.shutdown());
   const open = (id, language) => browser.open(id, "https://claude.ai/login", async tab => tab.targetId, { account: id, language });
-  const results = await Promise.all([open("a".repeat(24), "fr-CA"), open("b".repeat(24), "es-419")]);
-  for (const [index, language] of ["fr-CA", "es-419"].entries()) {
+  const results = await Promise.all([open("a".repeat(24), "en-us"), open("b".repeat(24), "es-419")]);
+  for (const [index, language] of ["en-US", "es-419"].entries()) {
     const session = calls.filter(call => call.sessionId === results[index].id);
     assert.deepEqual(session.map(call => call.method), ["Network.enable", "Network.setExtraHTTPHeaders", "Page.navigate"]);
     assert.deepEqual(session[1].params.headers, { "Accept-Language": language });
   }
-  await assert.rejects(open("c".repeat(24), "en\r\nOther: value"));
+  for (const language of ["", undefined]) {
+    const { id } = await open("c".repeat(24), language);
+    assert.deepEqual(calls.filter(call => call.sessionId === id).map(call => call.method), ["Page.navigate"]);
+  }
+});
+
+test("invalid login languages fail validation before any browser commands", async () => {
+  const browser = new LoginBrowser(() => assert.fail("unexpected browser command"));
+  const account = "a".repeat(24);
+  for (const language of ["en-12", "en\r\nOther: value", " en-US", "en-US ", "--lang", "iw-IL"]) {
+    await assert.rejects(
+      browser.open(account, "https://claude.ai/login", () => {}, { account, language }),
+      { name: "Error", message: "Invalid account language" },
+    );
+  }
 });

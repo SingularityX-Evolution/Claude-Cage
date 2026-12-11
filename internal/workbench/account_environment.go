@@ -73,6 +73,7 @@ func (s *Server) accountEnvironmentDefaults(node string, inheritNode bool) (*acc
 		if node == "" && inheritNode {
 			node = policy.ProxyNodeID
 		}
+		policy.RequireProxy = inheritNode && policy.RequireProxy
 		return &policy.accountEnvironment, node, policy.validate(node)
 	}
 	if !os.IsNotExist(err) {
@@ -114,7 +115,7 @@ func (s *Server) accountEnvironmentDefaults(node string, inheritNode bool) (*acc
 	if tag, err := language.Parse(lang); err == nil {
 		lang = tag.String()
 	}
-	e := accountEnvironment{Timezone: get("TIMEZONE", tz), Language: get("LANGUAGE", lang), RequireProxy: strict == "1"}
+	e := accountEnvironment{Timezone: get("TIMEZONE", tz), Language: get("LANGUAGE", lang), RequireProxy: inheritNode && strict == "1"}
 	return &e, node, e.validate(node)
 }
 
