@@ -3785,5 +3785,6 @@
   "该员工尚未分配 Claude 账号或收件邮箱，请联系管理员。": "Shaqaalahan weli lama qoondayn akoonno Claude ama sanduuq iimayl, la xiriir maamulaha.",
   "登录请求已失效，请重新登录。": "Codsiga gelitaanka wuu dhacay, dib u gal.",
   "登录未获得授权。": "Gelitaanka lama oggolayn.",
-  "登录服务暂时不可用，请稍后重试。": "Adeegga gelitaanka si ku meel gaar ah looma heli karo, mar dambe isku day."
+  "登录服务暂时不可用，请稍后重试。": "Adeegga gelitaanka si ku meel gaar ah looma heli karo, mar dambe isku day.",
+  "时区 {0} · 语言 {1} · 代理 {2}": "Aagga waqtiga {0} · Luqadda {1} · Wakiilka {2}"
 }

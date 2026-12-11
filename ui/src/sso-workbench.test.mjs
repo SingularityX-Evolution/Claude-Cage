@@ -50,7 +50,7 @@ test("employee sign-in pins initial HTTP and desktop WebSocket requests to the l
     requests.push([path, headers["X-Cage-Connection"]]);
     switch (path) {
       case "/api/mail": return Response.json({ accounts: [] });
-      case "/api/claude-accounts": return Response.json({ accounts: [{ id: "assigned", label: "Assigned" }] });
+      case "/api/claude-accounts": return Response.json({ accounts: [{ id: "assigned", label: "Assigned", environment: { timezone: "Europe/Paris", language: "fr-FR", proxy_mode: "node", proxy_url: "hidden.invalid" } }] });
       case "/api/claude-account-browsers": return Response.json({ id: "assigned" });
       case "/api/desktop-instances/assigned/browser":
       case "/api/desktop-instances/assigned/vnc-credentials": return Response.json({});
@@ -72,6 +72,8 @@ test("employee sign-in pins initial HTTP and desktop WebSocket requests to the l
   await act(() => element.querySelector("button").click());
   assert.deepEqual(requests.map(([path]) => path).sort(), ["/api/claude-accounts", "/api/mail"]);
   await act(() => root.render(gate()));
+  assert.match(element.textContent, /Europe\/Paris.*fr-FR.*Clash/);
+  assert.doesNotMatch(element.textContent, /hidden\.invalid/);
   const openBrowser = [...element.querySelectorAll("button")].find(b => b.textContent === "打开账号浏览器");
   await act(() => openBrowser.click());
   assert.deepEqual(sockets, ["ws://localhost/api/desktop-instances/assigned/vnc?connection=local"]);
@@ -81,4 +83,17 @@ test("employee sign-in pins initial HTTP and desktop WebSocket requests to the l
   await act(() => window.dispatchEvent(new window.Event("cage-sso-required")));
   assert.match(element.textContent, /Casdoor/);
   assert.deepEqual(getClientContext(), { mode: "none", connection_id: "" });
+});
+
+
+test("each locale preserves timezone, language and proxy in the account summary", async () => {
+  const { readdir, readFile } = await import("node:fs/promises");
+  const directory = new URL("./locales/", import.meta.url);
+  const files = (await readdir(directory)).filter(name => name.endsWith(".json"));
+  assert.equal(files.length, 14);
+  for (const name of files) {
+    const catalog = JSON.parse(await readFile(new URL(name, directory), "utf8"));
+    const format = catalog["时区 {0} · 语言 {1} · 代理 {2}"];
+    assert.deepEqual(format?.match(/\{\d+\}/g)?.sort(), ["{0}", "{1}", "{2}"], name);
+  }
 });

@@ -11,6 +11,10 @@ import (
 // Read identity from the official CLI in the directory that actually logged in.
 // All three entry points match by subscription identity, never by display label.
 func (s *Server) verifiedCodeAccount(ctx context.Context, guest, routeID string) (claudeSelection, error) {
+	return s.verifyCodeLogin(ctx, guest, routeID, nil)
+}
+
+func (s *Server) verifyCodeLogin(ctx context.Context, guest, routeID string, unregistered *claudeAccount) (claudeSelection, error) {
 	var empty claudeSelection
 	if !validClaudeGuestID(guest) {
 		return empty, errors.New("账号登录目录无效")
@@ -22,7 +26,13 @@ func (s *Server) verifiedCodeAccount(ctx context.Context, guest, routeID string)
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	stop := context.AfterFunc(epoch, cancel)
 	defer func() { stop(); cancel() }()
-	reading, err := s.probeCodeLogin(ctx, guest, routeID)
+	var reading claudeGuestSnapshot
+	var err error
+	if unregistered != nil {
+		reading, err = s.probeCodeLoginRoute(ctx, guest, *unregistered)
+	} else {
+		reading, err = s.probeCodeLogin(ctx, guest, routeID)
+	}
 	if err != nil {
 		return empty, err
 	}
@@ -39,21 +49,29 @@ func (s *Server) verifiedCodeAccount(ctx context.Context, guest, routeID string)
 	if err != nil {
 		return empty, err
 	}
+	if unregistered != nil && list.find(guest) == nil && list.bySubject(reading.subject()) == nil {
+		a := *unregistered
+		a.Label = reading.email()
+		list.Accounts = append(list.Accounts, a)
+	}
 	return s.archiveCodeReading(ctx, &list, guest, reading)
 }
 
 func (s *Server) probeCodeLogin(ctx context.Context, guest, routeID string) (claudeGuestSnapshot, error) {
-	if routeID == "" || s.claudeAccounts.probe != nil {
+	if routeID == "" {
+		return s.probeClaude(ctx, guest)
+	}
+	a, err := s.accountForRoute(routeID)
+	if err != nil {
+		return claudeGuestSnapshot{}, err
+	}
+	return s.probeCodeLoginRoute(ctx, guest, a)
+}
+func (s *Server) probeCodeLoginRoute(ctx context.Context, guest string, a claudeAccount) (claudeGuestSnapshot, error) {
+	if a.ProxyNodeID == "" || s.claudeAccounts.probe != nil {
 		return s.probeClaude(ctx, guest)
 	}
 	var reading claudeGuestSnapshot
-	a, err := s.accountForRoute(routeID)
-	if err != nil {
-		return reading, err
-	}
-	if a.ProxyNodeID == "" {
-		return s.probeClaude(ctx, guest)
-	}
 	cmd, err := s.routeSelected(ctx, a, claudeSnapshotCommand(guest))
 	if err != nil {
 		return reading, err
@@ -141,6 +159,9 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 		list.undismissDefault(subject)
 	}
 	if list.PendingLogin == guest {
+		if dest.Environment == nil {
+			dest.Environment = list.PendingEnvironment
+		}
 		if dest.ProxyNodeID == "" {
 			dest.ProxyNodeID = list.PendingProxyNode
 		}

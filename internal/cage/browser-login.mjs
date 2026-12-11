@@ -37,7 +37,7 @@ async function accountProxy(route) {
     server.listen(0, "127.0.0.1", resolve);
   });
   return {
-    options: { proxyServer: "socks5://127.0.0.1:" + server.address().port, proxyBypassList: "<-loopback>" },
+    options: { proxyServer: "socks5://127.0.0.1:" + server.address().port, proxyBypassList: "127.0.0.1;localhost;[::1]" },
     close() { server.close(); for (const socket of sockets) socket.destroy(); },
   };
 }

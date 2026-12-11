@@ -147,6 +147,7 @@ def browser_flags(profile_dir, lang):
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--disable-blink-features=AutomationControlled",
         "--lang=" + lang,
+        "--proxy-bypass-list=127.0.0.1;localhost;[::1]",
     ]
 
 
@@ -343,6 +344,12 @@ def main(address):
     lang = resolve_language(os.environ, temporary)
     env = clean_environment(os.environ)
     regular = Path.home() / ".config/chromium"
+    scope = Path(temporary, "account-scope")
+    if scope.is_file():
+        fields = scope.read_text(encoding="ascii").split()
+        if not fields or not re.fullmatch(r"[0-9a-f]{24}", fields[0]):
+            return 2
+        regular = Path.home() / ".local/share/workbench/default-desktop-browsers" / fields[0]
     if Path(temporary, "account-browser").is_file():
         return send_account_address(Path(temporary, "account-browser.sock"), address)
     if not sign_in(url) or Path("/etc/workbench/login-browser-mode").exists():

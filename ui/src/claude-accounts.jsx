@@ -1,3 +1,4 @@
+import { AccountEnvironment } from "./account-environment.jsx";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Globe2, GripVertical, Layers, Pencil, Plus, RefreshCw, SlidersHorizontal, TerminalSquare, Timer, Trash2 } from "lucide-react";
 import { Modal, TerminalView } from "./views";
@@ -310,6 +311,23 @@ function AccountNameForm({ profile, busy, perform, change }) {
   </form>;
 }
 
+function AccountRegionForm({ profile, busy, perform, change }) {
+  const tr = useTranslation();
+  const [timezone, setTimezone] = useState(profile.environment.timezone);
+  const [language, setLanguage] = useState(profile.environment.language);
+  const unchanged = timezone === profile.environment.timezone && language === profile.environment.language;
+  return <form className="claude-account-setting-form" onSubmit={event => {
+    event.preventDefault();
+    perform(() => change({ action: "update", id: profile.id, environment: { timezone, language } }));
+  }}>
+    <label><span>{tr("系统时区")}</span><input required dir="ltr" value={timezone} maxLength={64}
+      onChange={event => setTimezone(event.target.value)} /></label>
+    <label><span>{tr("界面语言")}</span><input required dir="ltr" value={language} maxLength={63}
+      onChange={event => setLanguage(event.target.value)} /></label>
+    <button disabled={busy || unchanged}>{tr("保存")}</button>
+  </form>;
+}
+
 function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, cancelDraft, removeAccount, openAccountBrowser, onConfirm }) {
   const tr = useTranslation();
   const [renaming, setRenaming] = useState(false);
@@ -403,6 +421,7 @@ function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reor
         <span className="claude-switch-track" aria-hidden="true" />
       </label>
     </div>
+    <AccountEnvironment environment={profile.environment} />
     <p className="claude-profile-command">
       <span>{tr(profile.name ? "终端" : "账号命令名")}</span>
       {profile.name ? <code dir="ltr">cage {profile.name}</code> : <span>{tr("未设置")}</span>}
@@ -429,6 +448,8 @@ function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reor
           <div><dt>{tr("Cage ID")}</dt><dd><code dir="ltr">{profile.id}</code></dd></div>
           <div><dt>{tr("Claude 邮箱")}</dt><dd>{profile.email ? <bdi>{profile.email}</bdi> : "—"}</dd></div>
         </dl>
+        {profile.environment && <AccountRegionForm key={profile.environment.timezone + "/" + profile.environment.language}
+          profile={profile} busy={busy} perform={perform} change={change} />}
         <AccountNameForm profile={profile} busy={busy} perform={perform} change={change} />
         {desktopNetwork && <label className="claude-config-field"><span>{tr("账号出口")}</span>
           <InlineSelect aria-label={displayName + " " + tr("的代理节点")}

@@ -494,12 +494,17 @@ func (list *claudeAccountList) bindDesktop(id string, observation claudeGuestSna
 		owner.DesktopInstanceID = ""
 		owner.DesktopStatus = ""
 	}
-	if list.PendingDesktop == id {
+	pending := list.PendingDesktop == id
+	if pending {
 		list.PendingDesktop = ""
 	}
 	existing := list.bySubject(subject)
 	existingCodeProfile := id == "default" && existing != nil && validClaudeID(existing.guestID())
 	target := list.accountForDesktopLogin(existing, observation)
+	if pending && existing == nil {
+		target.Environment = list.PendingDesktopEnvironment
+		target.ProxyNodeID = list.PendingDesktopProxyNode
+	}
 	dest := target.DesktopInstanceID
 	if dest != "" && dest != id {
 		if list.DesktopRedirects == nil {
@@ -724,8 +729,11 @@ func (s *Server) defaultDesktopScope(ctx context.Context) (string, error) {
 	}
 	mode := "shared"
 	config := "[Service]\nBindReadOnlyPaths=" + marker + ":/run/desktop-session/account-scope\n"
+	if e := account.Environment; e != nil {
+		config += "Environment=account_tz=" + e.Timezone + " account_language=" + e.Language + " account_locale=" + e.locale() + "\n"
+	}
 	if account.ProxyNodeID != "" {
-		if err := s.ensureAccountNetwork(ctx, account.ID, account.ProxyNodeID); err != nil {
+		if err := s.prepareAccountRoute(ctx, *account); err != nil {
 			return "", err
 		}
 		mode = "node"

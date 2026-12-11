@@ -14,6 +14,13 @@ unset RUNTIME_DIRECTORY LOG_NAMESPACE
 export DISPLAY=:78 XAUTHORITY=/run/desktop-session/Xauthority
 export XDG_RUNTIME_DIR=/run/desktop-session XDG_CURRENT_DESKTOP=Openbox
 export PATH="$HOME/.local/bin:$PATH" BROWSER=/usr/local/bin/xdg-open
+if [[ -n "${account_locale:-}" ]]; then
+  export TZ=$account_tz BROWSER_LANG=$account_language LANG=$account_locale LC_ALL=$account_locale LANGUAGE=${account_language//-/_}
+  unset HTTP_PROXY HTTPS_PROXY ALL_PROXY FTP_PROXY http_proxy https_proxy all_proxy ftp_proxy
+  export WORKBENCH_ACCOUNT_TIMEZONE=$account_tz WORKBENCH_ACCOUNT_LOCALE=$account_locale
+  export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
+  printf '%s\n' "$account_language" > "$XDG_RUNTIME_DIR/browser-language"
+fi
 dbus-update-activation-environment DISPLAY XAUTHORITY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP
 umask 077
 rm -f "$XDG_RUNTIME_DIR/stopping"

@@ -26,7 +26,8 @@ type claudeDetected struct {
 // The panel adds runtime-only fields to the saved account entries.
 type claudePanelAccount struct {
 	claudeAccount
-	Notices []claudeAccountNotice `json:"notices,omitempty"`
+	Environment *accountEnvironmentView `json:"environment,omitempty"`
+	Notices     []claudeAccountNotice   `json:"notices,omitempty"`
 }
 
 type claudePanel struct {
@@ -216,6 +217,10 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 	for i := range view.Accounts {
 		view.Accounts[i].claudeAccount = list.Accounts[i]
 		a := &view.Accounts[i]
+		a.Environment = a.claudeAccount.environmentView()
+		if scoped {
+			a.ProxyNodeID = ""
+		}
 		a.UsageChecking = !a.CodeUnlinked && m.usageActive[claudeIdentityHash(a.Email, a.Organization)] != nil
 		a.Notices = notices[a.guestID()]
 	}

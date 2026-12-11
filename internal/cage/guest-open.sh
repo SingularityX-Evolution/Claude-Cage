@@ -123,6 +123,9 @@ case "${1:-}" in
       fi
     fi
     if [ -z "$route$account$login" ] && [ -s "${XDG_RUNTIME_DIR:-/nonexistent}/account-scope" ]; then
+      if [ -n "${WORKBENCH_ACCOUNT_TIMEZONE:-}" ]; then
+        exec /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py "$1"
+      fi
       read -r owner mode _ < "$XDG_RUNTIME_DIR/account-scope"
       case "$owner" in ''|*[!a-f0-9]*) exit 2 ;; esac
       [ "${#owner}" = 24 ] || exit 2

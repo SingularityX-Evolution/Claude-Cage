@@ -27,7 +27,7 @@ func (s *Server) newAccountBrowser(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
-	if employee, scoped := scopedEmployee(r.Context()); scoped && !employee.authorized(input.AccountID) {
+	if employee, scoped := scopedEmployee(r.Context()); scoped && (!employee.authorized(input.AccountID) || input.Node != "") {
 		employeeDenied(w)
 		return
 	}

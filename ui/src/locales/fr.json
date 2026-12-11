@@ -3785,5 +3785,6 @@
   "该员工尚未分配 Claude 账号或收件邮箱，请联系管理员。": "Aucun compte Claude ni boîte mail n'est encore attribué à cet employé ; contactez l'administrateur.",
   "登录请求已失效，请重新登录。": "La demande de connexion a expiré ; reconnectez-vous.",
   "登录未获得授权。": "La connexion n'est pas autorisée.",
-  "登录服务暂时不可用，请稍后重试。": "Le service de connexion est temporairement indisponible ; réessayez plus tard."
+  "登录服务暂时不可用，请稍后重试。": "Le service de connexion est temporairement indisponible ; réessayez plus tard.",
+  "时区 {0} · 语言 {1} · 代理 {2}": "Fuseau horaire {0} · Langue {1} · Proxy {2}"
 }

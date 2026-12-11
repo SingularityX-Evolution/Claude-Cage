@@ -110,7 +110,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 					return c.event(hostCLIEvent{Type: "exit", Message: "Claude 账号已登录，可使用 Claude Code。"})
 				}
 				if a.ProxyNodeID != "" {
-					if err = s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID); err != nil {
+					if err = s.prepareAccountRoute(ctx, a); err != nil {
 						return err
 					}
 					data["route"] = a.ID
