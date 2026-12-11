@@ -219,19 +219,31 @@ func (s *Server) boundGuestAccount(id, subject string) (*claudeAccount, error) {
 	if err != nil {
 		return nil, err
 	}
-	if id != "" && id == list.PendingLogin && list.PendingProxyNode != "" {
-		if !s.accountDesktopsSupported() {
-			return nil, errUnsupportedAccountNetwork
+	var account *claudeAccount
+	if id != "" && id == list.PendingLogin {
+		account = &claudeAccount{ID: id, Source: "managed", Environment: list.PendingEnvironment, ProxyNodeID: list.PendingProxyNode}
+	} else {
+		for i := range list.Accounts {
+			a := &list.Accounts[i]
+			if a.guestID() == id && (id != "default" || subject == "" || claudeIdentityHash(a.Email, a.Organization) == subject) {
+				// Several subscriptions can share the default guest directory.
+				if id == "default" && a.ProxyNodeID == "" {
+					continue
+				}
+				account = a
+				break
+			}
 		}
-		return &claudeAccount{ID: id, Environment: list.PendingEnvironment, ProxyNodeID: list.PendingProxyNode}, nil
 	}
-	for i := range list.Accounts {
-		a := &list.Accounts[i]
-		if a.guestID() == id && a.ProxyNodeID != "" && (id != "default" || subject == "" || claudeIdentityHash(a.Email, a.Organization) == subject) {
+	if account != nil {
+		if err := s.resolveAccountEnvironment(account, false); err != nil {
+			return nil, err
+		}
+		if account.ProxyNodeID != "" {
 			if !s.accountDesktopsSupported() {
 				return nil, errUnsupportedAccountNetwork
 			}
-			return a, nil
+			return account, nil
 		}
 	}
 	return nil, nil
@@ -476,9 +488,11 @@ func (s *Server) accountForRoute(id string) (claudeAccount, error) {
 		if list.PendingLogin != id {
 			return claudeAccount{}, errors.New("账号记录已变化，请重新选择账号")
 		}
-		return claudeAccount{ID: id, Environment: list.PendingEnvironment, ProxyNodeID: list.PendingProxyNode}, nil
+		a = &claudeAccount{ID: id, Source: "managed", Environment: list.PendingEnvironment, ProxyNodeID: list.PendingProxyNode}
 	}
-	return *a, nil
+	resolved := *a
+	err = s.resolveAccountEnvironment(&resolved, false)
+	return resolved, err
 }
 
 // Namespace entry happens outside the interactive shell and the Claude runner,
@@ -613,7 +627,16 @@ func (s *Server) setLoginDraftNode(id, node string) error {
 	if s.claudeLoginActive(id) {
 		return errors.New("已有授权正在进行，请先完成或取消")
 	}
-	list.PendingProxyNode = node
+	// Pending logins have no per-draft region editor. Resolve the selected
+	// node's region with explicit team language and timezone taking precedence.
+	env, selected, err := s.initialAccountEnvironment(node)
+	if err != nil {
+		return err
+	}
+	if list.PendingEnvironment != nil && list.PendingEnvironment.RequireProxy {
+		env.RequireProxy = true
+	}
+	list.PendingEnvironment, list.PendingProxyNode = env, selected
 	return s.saveClaudeAccounts(list)
 }
 
@@ -643,6 +666,14 @@ func (s *Server) setAccountNode(list *claudeAccountList, in claudeAccountInput) 
 		if err := s.validateAccountNode(node); err != nil {
 			return err
 		}
+	}
+	if a.Environment == nil && a.Source == "managed" {
+		base := *a
+		base.ProxyNodeID = node
+		if err := s.resolveAccountEnvironment(&base, false); err != nil {
+			return err
+		}
+		a.Environment = base.Environment
 	}
 	if node == a.ProxyNodeID && !a.DesktopDedicatedNetwork {
 		return nil

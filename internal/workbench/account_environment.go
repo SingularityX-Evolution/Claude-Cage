@@ -12,23 +12,20 @@ import (
 	"strings"
 	"time"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"golang.org/x/text/language"
 )
 
-// Canonical Zone records from the public-domain IANA tzdb (2026f).
+// Zone and Link records from the public-domain IANA tzdb (2026f).
 //
 //go:embed iana-zones.txt
 var ianaZones string
-var canonicalZone = func() map[string]string {
-	names := map[string]string{}
-	for _, line := range strings.Split(strings.TrimSpace(ianaZones), "\n") {
-		fields := strings.Fields(line)
-		for _, name := range fields {
-			names[name] = fields[0]
-		}
+var ianaZoneNames = func() map[string]bool {
+	names := make(map[string]bool)
+	for _, name := range strings.Fields(ianaZones) {
+		names[name] = true
 	}
-	names["UTC"] = "UTC"
 	return names
 }()
 var zoneName = regexp.MustCompile(`^[A-Za-z0-9_+/-]+$`)
@@ -44,7 +41,7 @@ type accountEnvironment struct {
 }
 
 func (e accountEnvironment) validate(node string) error {
-	if !zoneName.MatchString(e.Timezone) || canonicalZone[e.Timezone] != e.Timezone {
+	if !zoneName.MatchString(e.Timezone) || !ianaZoneNames[e.Timezone] {
 		return errors.New("invalid account timezone")
 	}
 	if _, err := time.LoadLocation(e.Timezone); err != nil {
@@ -61,13 +58,19 @@ func (e accountEnvironment) validate(node string) error {
 }
 
 func (s *Server) initialAccountEnvironment(node string) (*accountEnvironment, string, error) {
+	return s.accountEnvironmentDefaults(node, true)
+}
+
+// Only a newly admitted account inherits a team node. Legacy records retain
+// their selected route, including administrator-managed desktop namespaces.
+func (s *Server) accountEnvironmentDefaults(node string, inheritNode bool) (*accountEnvironment, string, error) {
 	data, err := os.ReadFile(filepath.Join(s.profile, "team-environment.json"))
 	if err == nil {
 		var policy teamEnvironment
 		if json.Unmarshal(data, &policy) != nil || policy.validate(policy.ProxyNodeID) != nil {
 			return nil, "", errors.New("invalid saved team environment")
 		}
-		if node == "" {
+		if node == "" && inheritNode {
 			node = policy.ProxyNodeID
 		}
 		return &policy.accountEnvironment, node, policy.validate(node)
@@ -85,7 +88,7 @@ func (s *Server) initialAccountEnvironment(node string) (*accountEnvironment, st
 	if strict != "0" && strict != "1" {
 		return nil, "", errors.New("invalid team proxy requirement")
 	}
-	if node == "" {
+	if node == "" && inheritNode {
 		node = get("PROXY_NODE_ID", "")
 	}
 	// Preserve the VM and node region settings when no team override is supplied.
@@ -108,11 +111,6 @@ func (s *Server) initialAccountEnvironment(node string) (*accountEnvironment, st
 			lang = nl
 		}
 	}
-	// Older VM settings accepted IANA links and case-insensitive language tags.
-	// Normalize inherited values once. Explicit policy input stays strict.
-	if canonical := canonicalZone[tz]; canonical != "" {
-		tz = canonical
-	}
 	if tag, err := language.Parse(lang); err == nil {
 		lang = tag.String()
 	}
@@ -120,51 +118,36 @@ func (s *Server) initialAccountEnvironment(node string) (*accountEnvironment, st
 	return &e, node, e.validate(node)
 }
 
-// Snapshot defaults on first admission, including an outstanding first login.
-// Later edits to team settings affect only newly admitted accounts.
-func (s *Server) pinAccountEnvironments(list *claudeAccountList) (bool, error) {
-	changed := false
-	pin := func(env **accountEnvironment, node *string) error {
-		if *env != nil {
-			return (*env).validate(*node)
-		}
-		e, n, err := s.initialAccountEnvironment(*node)
-		if err == nil {
-			*env, *node = e, n
-			changed = true
-		}
+// Resolve only the supplied record. Read-side callers pass a copy.
+func (s *Server) resolveAccountEnvironment(a *claudeAccount, inheritNode bool) error {
+	if a.Environment != nil {
+		return a.Environment.validate(a.ProxyNodeID)
+	}
+	if a.Source != "managed" {
+		return nil
+	}
+	env, node, err := s.accountEnvironmentDefaults(a.ProxyNodeID, inheritNode && !a.DesktopDedicatedNetwork)
+	if err != nil {
 		return err
 	}
-	for i := range list.Accounts {
-		a := &list.Accounts[i]
-		if a.Source == "managed" || a.Source == "" {
-			if err := pin(&a.Environment, &a.ProxyNodeID); err != nil {
-				return false, err
-			}
-		}
+	a.Environment, a.ProxyNodeID = env, node
+	return nil
+}
+
+func (s *Server) accountSummary(a claudeAccount) (*accountEnvironmentView, error) {
+	if err := s.resolveAccountEnvironment(&a, false); err != nil {
+		return nil, err
 	}
-	if list.PendingDesktop != "" {
-		if err := pin(&list.PendingDesktopEnvironment, &list.PendingDesktopProxyNode); err != nil {
-			return false, err
-		}
-	} else {
-		list.PendingDesktopEnvironment = nil
-		list.PendingDesktopProxyNode = ""
-	}
-	if list.PendingLogin != "" {
-		if err := pin(&list.PendingEnvironment, &list.PendingProxyNode); err != nil {
-			return false, err
-		}
-	} else {
-		list.PendingEnvironment = nil
-	}
-	return changed, nil
+	return a.environmentView(), nil
 }
 
 func (e accountEnvironment) locale() string {
 	tag, _ := language.Parse(e.Language)
 	base, _ := tag.Base()
 	region, _ := tag.Region()
+	if len(region.String()) != 2 || !region.IsCountry() {
+		return "en_US.UTF-8"
+	}
 	return base.String() + "_" + region.String() + ".UTF-8"
 }
 
@@ -174,7 +157,7 @@ func (e accountEnvironment) shellExports() string {
 		"export TZ=%[1]s WORKBENCH_ACCOUNT_TIMEZONE=%[1]s "+
 		"LANG=%[2]s LC_ALL=%[2]s WORKBENCH_ACCOUNT_LOCALE=%[2]s "+
 		"BROWSER_LANG=%[3]s LANGUAGE=%[4]s NO_PROXY=%[5]s no_proxy=%[5]s; ",
-		e.Timezone, e.locale(), e.Language, strings.ReplaceAll(e.Language, "-", "_"), accountLoopback)
+		shellescape.Quote(e.Timezone), shellescape.Quote(e.locale()), shellescape.Quote(e.Language), shellescape.Quote(strings.ReplaceAll(e.Language, "-", "_")), shellescape.Quote(accountLoopback))
 }
 
 type accountEnvironmentPatch struct {
@@ -201,15 +184,22 @@ func (s *Server) updateAccountEnvironment(list *claudeAccountList, input claudeA
 	if a == nil || a.Source != "managed" {
 		return errors.New("environment requires a managed account")
 	}
-	next := input.Environment.apply(*a.Environment)
 	node := a.ProxyNodeID
 	if input.ProxyNodeID != nil {
 		node = *input.ProxyNodeID
 	}
+	base := *a
+	base.ProxyNodeID = node
+	if base.Environment == nil {
+		if err := s.resolveAccountEnvironment(&base, false); err != nil {
+			return err
+		}
+	}
+	next := input.Environment.apply(*base.Environment)
 	if err := next.validate(node); err != nil {
 		return err
 	}
-	if next == *a.Environment {
+	if a.Environment != nil && next == *a.Environment {
 		return nil
 	}
 	// A simultaneous route change performs this same idle check in setAccountNode.
@@ -259,7 +249,12 @@ func (s *Server) readAccountEnvironment(w http.ResponseWriter, r *http.Request) 
 		http.NotFound(w, r)
 		return
 	}
-	jsonReply(w, a.environmentView())
+	summary, err := s.accountSummary(*a)
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, summary)
 }
 
 type teamEnvironment struct {

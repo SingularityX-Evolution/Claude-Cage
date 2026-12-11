@@ -114,7 +114,6 @@ func (p claudeScheduling) valid() bool {
 }
 
 type claudeAccountManager struct {
-	storageMu       sync.Mutex // serializes lazy legacy migrations with atomic registry writes
 	usageProbe      func(context.Context, string, string) (claudeGuestSnapshot, error)
 	usageActive     map[string]*claudeUsageCall
 	panelRunning    bool
@@ -173,8 +172,6 @@ func (list *claudeAccountList) undismissDefault(subject string) {
 }
 
 func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
-	s.claudeAccounts.storageMu.Lock()
-	defer s.claudeAccounts.storageMu.Unlock()
 	list := claudeAccountList{Accounts: []claudeAccount{}, Scheduling: (claudeScheduling{}).defaults()}
 	data, err := os.ReadFile(filepath.Join(s.profile, "claude-accounts.json"))
 	if os.IsNotExist(err) {
@@ -206,6 +203,11 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 			a.Status = "signed_out"
 			a.UsageStatus, a.UsageCheckedAt = "", 0
 		}
+		if a.Environment != nil {
+			if err := a.Environment.validate(a.ProxyNodeID); err != nil {
+				return list, err
+			}
+		}
 		ids[a.ID] = true
 		if a.Source == "managed" {
 			if profiles[a.guestID()] {
@@ -222,6 +224,16 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 			return list, errors.New("Claude 账号文件含无效的已移除记录，请从备份恢复")
 		}
 	}
+	for _, draft := range []struct {
+		env  *accountEnvironment
+		node string
+	}{{list.PendingDesktopEnvironment, list.PendingDesktopProxyNode}, {list.PendingEnvironment, list.PendingProxyNode}} {
+		if draft.env != nil {
+			if err := draft.env.validate(draft.node); err != nil {
+				return list, err
+			}
+		}
+	}
 	if err := list.validateDesktopBindings(); err != nil {
 		return list, err
 	}
@@ -229,11 +241,7 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 	if err = list.prepareCLIAccounts(); err != nil {
 		return list, err
 	}
-	changed, err := s.pinAccountEnvironments(&list)
-	if changed && err == nil {
-		err = writePrivate(filepath.Join(s.profile, "claude-accounts.json"), list)
-	}
-	return list, err
+	return list, nil
 }
 
 func (list *claudeAccountList) assignNumbers() error {
@@ -261,10 +269,13 @@ func (list *claudeAccountList) assignNumbers() error {
 }
 
 func (s *Server) saveClaudeAccounts(list claudeAccountList) error {
-	s.claudeAccounts.storageMu.Lock()
-	defer s.claudeAccounts.storageMu.Unlock()
-	if _, err := s.pinAccountEnvironments(&list); err != nil {
-		return err
+	if list.PendingLogin == "" {
+		list.PendingEnvironment = nil
+		list.PendingProxyNode = ""
+	}
+	if list.PendingDesktop == "" {
+		list.PendingDesktopEnvironment = nil
+		list.PendingDesktopProxyNode = ""
 	}
 	if err := list.prepareCLIAccounts(); err != nil {
 		return err
@@ -501,7 +512,12 @@ func (s *Server) selectClaudeAccount(requestedID string, login bool, workspace s
 		if requestedID == "" {
 			if list.PendingLogin == "" {
 				list.PendingLogin = randomToken()[:24]
-				err = s.saveClaudeAccounts(list)
+			}
+			if list.PendingEnvironment == nil {
+				list.PendingEnvironment, list.PendingProxyNode, err = s.initialAccountEnvironment(list.PendingProxyNode)
+				if err == nil {
+					err = s.saveClaudeAccounts(list)
+				}
 			}
 			requestedID = list.PendingLogin
 		} else if a := list.find(requestedID); a == nil || a.Source != "managed" {

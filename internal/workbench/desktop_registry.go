@@ -286,6 +286,9 @@ func (s *Server) newAccountDesktop(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	entry, err := list.createDesktop(input.AccountID)
+	if err == nil && input.AccountID == "" && list.PendingDesktopEnvironment == nil {
+		list.PendingDesktopEnvironment, list.PendingDesktopProxyNode, err = s.initialAccountEnvironment(list.PendingDesktopProxyNode)
+	}
 	if err == nil {
 		err = s.saveClaudeAccounts(list)
 	}
@@ -526,6 +529,26 @@ func (list *claudeAccountList) bindDesktop(id string, observation claudeGuestSna
 	return true, id, owner != nil || target.ProxyNodeID != "" || existingCodeProfile
 }
 
+func (s *Server) bindDesktopLogin(list *claudeAccountList, id string, identity claudeGuestSnapshot) (bool, string, bool, error) {
+	count := len(list.Accounts)
+	owner := list.desktopOwner(id)
+	wasDraft := owner != nil && owner.browserDraft()
+	changed, dest, restart := list.bindDesktop(id, identity)
+	created := len(list.Accounts) > count
+	if created {
+		owner = &list.Accounts[count]
+	} else if !wasDraft || owner.browserDraft() {
+		return changed, dest, restart, nil
+	}
+	if owner.Environment == nil {
+		if err := s.resolveAccountEnvironment(owner, created); err != nil {
+			return false, id, false, err
+		}
+		restart = true
+	}
+	return changed, dest, restart, nil
+}
+
 func (list *claudeAccountList) accountForDesktopLogin(target *claudeAccount, observation claudeGuestSnapshot) *claudeAccount {
 	if target == nil {
 		list.Accounts = append(list.Accounts, claudeAccount{ID: randomToken()[:24], Source: "managed", Status: "signed_out", CodeUnlinked: true, Label: observation.email(), Email: observation.email(), Organization: observation.Organization})
@@ -588,7 +611,11 @@ func (s *Server) reconcileDesktops(ctx context.Context, observed map[string]desk
 			}
 			continue
 		}
-		changed, dest, restart := list.bindDesktop(id, *v.Identity)
+		changed, dest, restart, err := s.bindDesktopLogin(&list, id, *v.Identity)
+		if err != nil {
+			m.mu.Unlock()
+			return err
+		}
 		if !changed {
 			m.mu.Unlock()
 			continue
@@ -726,6 +753,9 @@ func (s *Server) defaultDesktopScope(ctx context.Context) (string, error) {
 	}
 	if account == nil {
 		return "sudo rm -f -- " + override + " " + marker + "\n", nil
+	}
+	if err := s.resolveAccountEnvironment(account, false); err != nil {
+		return "", err
 	}
 	mode := "shared"
 	config := "[Service]\nBindReadOnlyPaths=" + marker + ":/run/desktop-session/account-scope\n"

@@ -129,6 +129,7 @@ if [[ "${CAGE_ACCOUNT_LANGUAGE:-}" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$ ]]; th
   props+=("--property=Environment=account_language=${CAGE_ACCOUNT_LANGUAGE}")
 fi
 if [[ -n "${CAGE_ACCOUNT_LOCALE:-}" ]]; then
+  [[ $CAGE_ACCOUNT_LOCALE =~ ^[A-Za-z]{2,3}_[A-Za-z0-9]{2,3}\.UTF-8$ ]] || exit 2
   props+=("--property=Environment=account_locale=$CAGE_ACCOUNT_LOCALE")
 fi
 program=$(mktemp "$base/session.XXXXXX")

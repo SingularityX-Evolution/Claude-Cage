@@ -15,7 +15,7 @@ import (
 )
 
 func TestAccountEnvironmentValidation(t *testing.T) {
-	for _, bad := range []string{"", "Local", "US/Pacific", "/etc/localtime", "../UTC", "UTC\n", "Etc//UTC", "UTC;false", "Unknown/Place"} {
+	for _, bad := range []string{"", "Local", "Etc/Unknown", "/etc/localtime", "../UTC", "UTC\n", "Etc//UTC", "UTC;false", "Unknown/Place"} {
 		if (accountEnvironment{Timezone: bad, Language: "en-US"}).validate("") == nil {
 			t.Errorf("accepted timezone %q", bad)
 		}
@@ -43,14 +43,16 @@ func TestAccountEnvironmentPinAndConcurrentLaunch(t *testing.T) {
 	t.Setenv("CAGE_TEAM_REQUIRE_PROXY", "1")
 	t.Setenv("CAGE_TEAM_TIMEZONE", "Asia/Tokyo")
 	t.Setenv("CAGE_TEAM_LANGUAGE", "ja-JP")
-	aID, bID := strings.Repeat("a", 24), strings.Repeat("b", 24)
-	// Simulate a pre-upgrade registry (no environment metadata).
-	list := claudeAccountList{Accounts: []claudeAccount{{ID: aID, Source: "managed", DesktopInstanceID: aID, BrowserProfile: true}, {ID: bID, Source: "managed", DesktopInstanceID: bID, BrowserProfile: true}}}
-	if err := writePrivate(filepath.Join(s.profile, "claude-accounts.json"), list); err != nil {
+	list := claudeAccountList{}
+	aID, err := s.configureAccountBrowser(t.Context(), &list, "", "A", "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	list, err := s.loadClaudeAccounts()
+	bID, err := s.configureAccountBrowser(t.Context(), &list, "", "B", "")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveClaudeAccounts(list); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CAGE_TEAM_LANGUAGE", "de-DE")
@@ -130,7 +132,7 @@ func TestSSOAccountEnvironmentGateway(t *testing.T) {
 			}
 			a := list.find(ssoTestAccountA)
 			a.ProxyNodeID = store.Selected
-			a.Environment.RequireProxy = true
+			a.Environment = &accountEnvironment{Timezone: "UTC", Language: "en-US", RequireProxy: true}
 			if err := h.server.saveClaudeAccounts(list); err != nil {
 				t.Fatal(err)
 			}
@@ -267,5 +269,111 @@ func TestAccountEnvironmentBrowserProcesses(t *testing.T) {
 				t.Fatal("wrong Accept-Language preferences")
 			}
 		})
+	}
+}
+
+func TestAccountEnvironmentLegacyReadAndDedicatedNetwork(t *testing.T) {
+	s := testServer(t)
+	id := strings.Repeat("c", 24)
+	legacy := claudeAccount{ID: id, Source: "managed", DesktopDedicatedNetwork: true}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{legacy}}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.profile, "claude-accounts.json")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAGE_TEAM_PROXY_NODE_ID", strings.Repeat("a", 24))
+	t.Setenv("CAGE_TEAM_TIMEZONE", "Europe/Stockholm")
+	resolved, err := s.accountForRoute(id)
+	if err != nil || resolved.Environment.Timezone != "Europe/Stockholm" || resolved.ProxyNodeID != "" || !resolved.DesktopDedicatedNetwork {
+		t.Fatal("legacy route or named zone changed", err)
+	}
+	t.Setenv("CAGE_TEAM_LANGUAGE", "--invalid")
+	for _, brokenFile := range []bool{false, true} {
+		if brokenFile {
+			if err := os.WriteFile(filepath.Join(s.profile, "team-environment.json"), []byte("{"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		list, err := s.loadClaudeAccounts()
+		if err != nil || list.find(id).Environment != nil || list.find(id).ProxyNodeID != "" {
+			t.Fatal("registry read depends on team configuration")
+		}
+		if panel := request(s, "GET", "/api/claude-accounts", s.origin, "", true); panel.Code != 200 {
+			t.Fatalf("catalog HTTP %d", panel.Code)
+		}
+		if _, err := s.accountForRoute(id); err == nil {
+			t.Fatal("launch accepted broken team configuration")
+		}
+	}
+	current, err := os.ReadFile(path)
+	if err != nil || string(current) != string(original) {
+		t.Fatal("read modified registry")
+	}
+}
+
+func TestAccountEnvironmentZoneLinksAndLocale(t *testing.T) {
+	s := testServer(t)
+	for _, tz := range []string{"Europe/Amsterdam", "Europe/Stockholm", "Asia/Kuala_Lumpur", "Africa/Addis_Ababa", "Atlantic/Reykjavik", "US/Pacific"} {
+		t.Setenv("CAGE_TEAM_TIMEZONE", tz)
+		e, _, err := s.initialAccountEnvironment("")
+		if err != nil || e.Timezone != tz {
+			t.Fatalf("zone %s: %v", tz, err)
+		}
+	}
+	for _, lang := range []string{"es-419", "en-001"} {
+		e := accountEnvironment{Timezone: "UTC", Language: lang}
+		if e.validate("") != nil || e.locale() != "en_US.UTF-8" || !strings.Contains(e.shellExports(), "BROWSER_LANG="+lang) {
+			t.Fatalf("invalid locale handling for %s", lang)
+		}
+	}
+}
+
+func TestAccountEnvironmentDraftNodeRegion(t *testing.T) {
+	s := testServer(t)
+	store, err := managedproxy.Load(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := store.Selected
+	id := strings.Repeat("c", 24)
+	dir := filepath.Join(managedproxy.Dir(s.profile), "account-policy")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, node+".location.json"), []byte(`{"country_code":"SE","timezone":"Europe/Stockholm"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{}, PendingLogin: id, PendingEnvironment: &accountEnvironment{Timezone: "UTC", Language: "en-US"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.setLoginDraftNode(id, node); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := list.PendingEnvironment; e.Timezone != "Europe/Stockholm" || e.Language != "sv-SE" || list.PendingProxyNode != node {
+		t.Fatal("draft kept stale region")
+	}
+}
+
+func TestAccountEnvironmentLegacyBrowserDraftPromotion(t *testing.T) {
+	s := testServer(t)
+	t.Setenv("CAGE_TEAM_TIMEZONE", "UTC")
+	t.Setenv("CAGE_TEAM_PROXY_NODE_ID", strings.Repeat("b", 24))
+	id := strings.Repeat("a", 24)
+	list := claudeAccountList{Accounts: []claudeAccount{{ID: id, Source: "managed", DesktopInstanceID: id, BrowserProfile: true}}}
+	identity := claudeGuestSnapshot{LoggedIn: true, Email: "account@example.invalid", Organization: "example"}
+	changed, _, restart, err := s.bindDesktopLogin(&list, id, identity)
+	if err != nil || !changed || !restart {
+		t.Fatalf("legacy draft promotion: changed=%v restart=%v err=%v", changed, restart, err)
+	}
+	a := list.find(id)
+	if a.browserDraft() || a.Environment == nil || a.Environment.Timezone != "UTC" || a.ProxyNodeID != "" {
+		t.Fatal("legacy draft promotion must pin the environment and preserve the route")
 	}
 }

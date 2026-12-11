@@ -94,6 +94,7 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 		return empty, errors.New("尚未确认 Claude 账号身份")
 	}
 	dest := list.bySubject(subject)
+	admitting := dest == nil || dest.Source == "default" || dest.CodeUnlinked || guest == list.PendingLogin
 	if dest != nil && dest.BrowserProfile && dest.CodeUnlinked && guest != dest.guestID() {
 		return empty, errors.New("请在此账号浏览器中授权 Code，以保留独立登录资料")
 	}
@@ -159,16 +160,21 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 		list.undismissDefault(subject)
 	}
 	if list.PendingLogin == guest {
-		if dest.Environment == nil {
+		if dest.Environment == nil && !dest.DesktopDedicatedNetwork && (dest.ProxyNodeID == "" || dest.ProxyNodeID == list.PendingProxyNode) {
 			dest.Environment = list.PendingEnvironment
 		}
-		if dest.ProxyNodeID == "" {
+		if dest.ProxyNodeID == "" && !dest.DesktopDedicatedNetwork {
 			dest.ProxyNodeID = list.PendingProxyNode
 		}
 		list.PendingLogin, list.PendingProxyNode = "", ""
 	}
 	if ctx.Err() != nil {
 		return empty, ctx.Err()
+	}
+	if admitting {
+		if err := s.resolveAccountEnvironment(dest, true); err != nil {
+			return empty, err
+		}
 	}
 	if err := s.saveClaudeAccounts(*list); err != nil {
 		return empty, err
@@ -228,6 +234,7 @@ func (s *Server) archiveDefaultIfAvailable(ctx context.Context, list *claudeAcco
 	}
 	if err == nil && recovered.subject() == subject {
 		a.Source, a.ProfileID = "managed", target
+		return s.resolveAccountEnvironment(a, true)
 	}
 	return nil
 }

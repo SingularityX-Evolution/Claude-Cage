@@ -217,7 +217,9 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 	for i := range view.Accounts {
 		view.Accounts[i].claudeAccount = list.Accounts[i]
 		a := &view.Accounts[i]
-		a.Environment = a.claudeAccount.environmentView()
+		// A malformed team default affects launch of an unpinned account. Keep
+		// the catalog available so an operator can repair the configuration.
+		a.Environment, _ = s.accountSummary(a.claudeAccount)
 		if scoped {
 			a.ProxyNodeID = ""
 		}

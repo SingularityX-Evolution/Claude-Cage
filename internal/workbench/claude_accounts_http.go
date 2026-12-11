@@ -629,6 +629,12 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 						// Keep the identity and terminal labels stable while future
 						// sessions use this independently authenticated directory.
 						existing.Source, existing.ProfileID = "managed", id
+						if existing.Environment == nil && existing.ProxyNodeID == "" && !existing.DesktopDedicatedNetwork {
+							existing.Environment, existing.ProxyNodeID = list.PendingEnvironment, list.PendingProxyNode
+						}
+						if err = s.resolveAccountEnvironment(existing, true); err != nil {
+							return
+						}
 						err = list.observe(existing.ID, reading, time.Now())
 						notice = "已为已有账号绑定独立登录，保留原备注和参与设置"
 					} else {
@@ -653,6 +659,9 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 					}
 				} else {
 					list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email(), Environment: list.PendingEnvironment, ProxyNodeID: list.PendingProxyNode})
+					if err = s.resolveAccountEnvironment(list.find(id), true); err != nil {
+						return
+					}
 					list.undismissDefault(reading.subject())
 					err = list.observe(id, reading, time.Now())
 					notice = "已保存 Claude 账号，可在创建实例时选择"
@@ -671,9 +680,15 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 				}
 			}
 		} else if a := list.find(id); a != nil && a.BrowserProfile {
+			wasDraft := a.browserDraft()
 			err = list.observe(id, reading, time.Now())
 			switch a.Status {
 			case "ready":
+				if wasDraft && err == nil {
+					if err = s.resolveAccountEnvironment(a, false); err != nil {
+						return
+					}
+				}
 				a.CodeUnlinked = false
 				list.undismissDefault(reading.subject())
 				if finished {

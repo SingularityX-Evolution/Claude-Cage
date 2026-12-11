@@ -145,7 +145,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		if selected != nil {
 			owner = *selected
 		} else if current.PendingDesktop == id {
-			owner = claudeAccount{ID: id, Environment: current.PendingDesktopEnvironment, ProxyNodeID: current.PendingDesktopProxyNode}
+			owner = claudeAccount{ID: id, Source: "managed", Environment: current.PendingDesktopEnvironment, ProxyNodeID: current.PendingDesktopProxyNode}
 		}
 		s.claudeAccounts.mu.Unlock()
 		if err != nil {
@@ -200,6 +200,11 @@ case $display in ''|*[!0-9]*) exit 1 ;; esac
 }
 
 func (s *Server) changeAccountDesktop(parent context.Context, instance string, account claudeAccount, action string) error {
+	if action == "start" || action == "browser" {
+		if err := s.resolveAccountEnvironment(&account, false); err != nil {
+			return err
+		}
+	}
 	if s.desktopAction != nil {
 		return s.desktopAction(parent, instance, account, action)
 	}

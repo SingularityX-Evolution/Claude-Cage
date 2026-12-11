@@ -246,3 +246,22 @@ test("simultaneous routed logins get separate loopback listeners and bypass loca
     assert.deepEqual(proxyBypassList.split(";"), ["127.0.0.1", "localhost", "[::1]"]);
   }
 });
+
+test("account login requests use their selected language before navigation", async t => {
+  const calls = [];
+  let next = 0;
+  const browser = new LoginBrowser(async (method, params, sessionId) => {
+    calls.push({ method, params, sessionId });
+    if (method === "Target.createBrowserContext") return { browserContextId: String(++next) };
+    if (method === "Target.createTarget") return { targetId: "tab-" + params.browserContextId };
+  });
+  t.after(() => browser.shutdown());
+  const open = (id, language) => browser.open(id, "https://claude.ai/login", async tab => tab.targetId, { account: id, language });
+  const results = await Promise.all([open("a".repeat(24), "fr-CA"), open("b".repeat(24), "es-419")]);
+  for (const [index, language] of ["fr-CA", "es-419"].entries()) {
+    const session = calls.filter(call => call.sessionId === results[index].id);
+    assert.deepEqual(session.map(call => call.method), ["Network.enable", "Network.setExtraHTTPHeaders", "Page.navigate"]);
+    assert.deepEqual(session[1].params.headers, { "Accept-Language": language });
+  }
+  await assert.rejects(open("c".repeat(24), "en\r\nOther: value"));
+});

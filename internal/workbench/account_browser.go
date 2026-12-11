@@ -73,7 +73,11 @@ func (s *Server) configureAccountBrowser(ctx context.Context, list *claudeAccoun
 		if list.find(accountID) != nil || list.PendingLogin == accountID {
 			return "", errors.New("账号浏览器标识冲突，请重试")
 		}
-		list.Accounts = append(list.Accounts, claudeAccount{ID: accountID, Source: "managed", Status: "signed_out", Label: label, ProxyNodeID: node})
+		a := claudeAccount{ID: accountID, Source: "managed", Status: "signed_out", Label: label, ProxyNodeID: node}
+		if err := s.resolveAccountEnvironment(&a, true); err != nil {
+			return "", err
+		}
+		list.Accounts = append(list.Accounts, a)
 	}
 	a := list.find(accountID)
 	if a == nil || a.Source != "managed" || a.DesktopInstanceID == "default" || a.DesktopDedicatedNetwork {

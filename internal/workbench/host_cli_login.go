@@ -116,6 +116,9 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 					data["route"] = a.ID
 				}
 				data["account"] = a.ID
+				if a.Environment != nil {
+					data["language"] = a.Environment.Language
+				}
 			}
 			body, _ := json.Marshal(data)
 			reply, err := s.guestAPI(ctx, token, "POST", "/new", body)

@@ -104,6 +104,9 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 	open := map[string]any{"login": login, "url": input.URL, "private": !reuse}
 	if a.Source != "" {
 		open["account"] = a.ID
+		if a.Environment != nil {
+			open["language"] = a.Environment.Language
+		}
 	}
 	if a.ProxyNodeID != "" {
 		if err := s.prepareAccountRoute(ctx, a); err != nil {

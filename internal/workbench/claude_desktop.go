@@ -276,11 +276,15 @@ func (s *Server) restoreUpdatedDesktops(ctx context.Context, path string, pendin
 				// bindDesktop may request a restart to apply a changed native
 				// identity. Every closed desktop is restarted below, so the
 				// signal is intentionally not acted on separately here.
-				bound, _, _ := list.bindDesktop(id, *identity)
+				bound, _, _, bindErr := s.bindDesktopLogin(&list, id, *identity)
+				if bindErr != nil {
+					err = bindErr
+					break
+				}
 				changed = changed || bound
 			}
 		}
-		if changed {
+		if changed && err == nil {
 			err = s.saveClaudeAccounts(list)
 		}
 	}
