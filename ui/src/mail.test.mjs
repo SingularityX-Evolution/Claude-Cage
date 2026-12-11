@@ -34,6 +34,7 @@ test("mail task states keep received folder, timeout and service errors distinct
   assert.match(mailStatusNotice({ status: "pending", countdown_ended: true }), /服务端/);
   assert.equal(mailRemainingLabel({ status: "pending", remaining_ms: 300000 }), "剩余 5 分 0 秒");
   assert.equal(mailRemainingLabel({ status: "pending", remaining_ms: 0, countdown_ended: true }), "倒计时结束");
+  assert.equal(mailRemainingLabel({ status: "mail_received", folder: "INBOX", remaining_ms: 0, countdown_ended: true }), "");
 });
 
 test("mail original sync state is distinct from arrival state", () => {

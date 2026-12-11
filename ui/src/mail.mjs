@@ -55,6 +55,7 @@ export function mailOriginalTone(task) {
 
 export function mailRemainingLabel(task) {
   if (!task) return "";
+  if (task.status === "mail_received" || task.status === "expired" || task.status === "sync_failed") return "";
   if (task.countdown_ended) return translate("倒计时结束");
   return formatRemaining(task.remaining_ms);
 }
