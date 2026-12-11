@@ -3733,7 +3733,6 @@
   "每 5 秒轮询同一个任务；断线恢复后仍保留该编号。": "Consulta la misma tarea cada 5 segundos; el identificador se conserva tras una reconexión.",
   "尚未建立验证邮件任务。邮件到达仅表示收到验证邮件，登录结果以官方客户端为准。": "Aún no hay tarea de correo de verificación. La llegada solo indica que llegó el correo; el cliente oficial confirma el inicio de sesión.",
   "邮件副本": "Copias de correo",
-  "暂无本机可读的邮件副本。服务只提供邮件元数据，正文需要员工授权的副本。": "Aún no hay copias locales legibles. El servicio solo ofrece metadatos; el cuerpo requiere una copia autorizada para el empleado.",
   "测试副本": "Copia de prueba",
   "（无主题）": "(sin asunto)",
   "未知发件人": "Remitente desconocido",
@@ -3742,7 +3741,6 @@
   "发件人": "De",
   "收件人": "Para",
   "时间": "Fecha",
-  "正文来自本机授权的邮件副本，不是从集中 Gmail 读取；链接只会在该账号的 Cage 浏览器中打开。": "El cuerpo procede de una copia local autorizada, no de Gmail central; los enlaces solo se abren en el navegador Cage de esa cuenta.",
   "尚未建立任务": "Aún no hay tarea",
   "{0}（{1}）": "{0} ({1})",
   "垃圾邮件": "Spam",
@@ -3765,5 +3763,13 @@
   "任务由 mini 本机 start-test 创建，Cage 只绑定并确认编号与收件人。": "La tarea la creó el start-test local del mini; Cage solo la vincula y confirma el ID y el destinatario.",
   "开始隔离测试任务": "Iniciar tarea de prueba aislada",
   "已向 mini 发起隔离测试任务，正在自动轮询。": "Se inició la tarea de prueba aislada con el mini; se está consultando automáticamente.",
-  "任务由 mini 测试接口创建，Cage 已取回 ID 并每 5 秒轮询。": "La tarea la creó la interfaz de prueba del mini; Cage obtuvo el ID y lo consulta cada 5 segundos."
+  "任务由 mini 测试接口创建，Cage 已取回 ID 并每 5 秒轮询。": "La tarea la creó la interfaz de prueba del mini; Cage obtuvo el ID y lo consulta cada 5 segundos.",
+  "邮件已到达，正在自动同步正文…": "El correo ha llegado; sincronizando el cuerpo automáticamente…",
+  "邮件已到达并已自动同步正文。登录结果请以官方客户端为准。": "El correo ha llegado y el cuerpo se ha sincronizado automáticamente. El resultado del inicio de sesión lo confirma el cliente oficial.",
+  "邮件正文已自动同步": "Cuerpo del correo sincronizado automáticamente",
+  "正在自动同步邮件正文": "Sincronizando automáticamente el cuerpo del correo",
+  "重新同步正文": "Volver a sincronizar el cuerpo",
+  "已重新请求同步邮件正文。": "Se ha solicitado de nuevo la sincronización del cuerpo del correo.",
+  "暂无本机可读的邮件副本。邮件到达后会自动同步正文。": "Aún no hay copias de correo legibles en este equipo. El cuerpo se sincronizará automáticamente cuando llegue el correo.",
+  "正文由受信邮件服务在到件后自动同步到本机；链接只会在该账号的 Cage 浏览器中打开。": "El cuerpo lo sincroniza automáticamente en este equipo el servicio de correo de confianza al llegar el mensaje; los enlaces solo se abren en el Chromium de Cage de esta cuenta."
 }

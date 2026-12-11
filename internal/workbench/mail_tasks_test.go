@@ -22,6 +22,11 @@ type fakeMailWatch struct {
 	testCreates   int
 	gets          int
 	lastGetID     string
+
+	original       mailOriginal
+	originalErr    error
+	originals      int
+	lastOriginalID string
 }
 
 func (f *fakeMailWatch) Health(context.Context) error { return nil }
@@ -67,12 +72,26 @@ func (f *fakeMailWatch) GetTask(_ context.Context, id string) (mailTaskView, err
 	return task, nil
 }
 
+func (f *fakeMailWatch) Original(_ context.Context, id string) (mailOriginal, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.originals++
+	f.lastOriginalID = id
+	if f.originalErr != nil {
+		return mailOriginal{}, f.originalErr
+	}
+	return f.original, nil
+}
+
 func newFakeMailWatch(started time.Time) *fakeMailWatch {
 	start := started.UnixMilli()
-	return &fakeMailWatch{task: mailTaskView{
-		ID: "task-1", Recipient: "test-recipient@example.com",
-		Started: start, Expires: start + mailWatchTaskWindow.Milliseconds(), Status: "pending",
-	}}
+	return &fakeMailWatch{
+		task: mailTaskView{
+			ID: "task-1", Recipient: "test-recipient@example.com",
+			Started: start, Expires: start + mailWatchTaskWindow.Milliseconds(), Status: "pending",
+		},
+		originalErr: errMailOriginalForbidden,
+	}
 }
 
 func fakeCounts(service *fakeMailWatch) (creates, gets int, lastID string) {

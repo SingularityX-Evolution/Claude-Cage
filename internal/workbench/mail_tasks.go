@@ -32,6 +32,16 @@ type mailTask struct {
 	Test      bool   `json:"test,omitempty"`
 	Failure   string `json:"failure,omitempty"`
 	CheckedAt int64  `json:"checked_at,omitempty"`
+
+	// Original body sync state. It is independent of the arrival status so a
+	// service outage, an OAuth scope problem, or a restart never loses the
+	// mail_received result and never triggers an unbounded request loop.
+	Sync         string `json:"sync,omitempty"`
+	SyncKind     string `json:"sync_kind,omitempty"`
+	SyncFailure  string `json:"sync_failure,omitempty"`
+	SyncAttempts int    `json:"sync_attempts,omitempty"`
+	SyncNextAt   int64  `json:"sync_next_at,omitempty"`
+	OriginalID   string `json:"original_id,omitempty"`
 }
 
 type mailTaskFile struct {
@@ -54,24 +64,32 @@ type mailTaskState struct {
 	ErrorKind      string `json:"error_kind,omitempty"`
 	Error          string `json:"error,omitempty"`
 	TimeoutMessage string `json:"timeout_message,omitempty"`
+
+	OriginalSynced    bool   `json:"original_synced,omitempty"`
+	OriginalID        string `json:"original_id,omitempty"`
+	OriginalErrorKind string `json:"original_error_kind,omitempty"`
+	OriginalError     string `json:"original_error,omitempty"`
+	OriginalRetryable bool   `json:"original_retryable,omitempty"`
 }
 
 type mailTaskStore struct {
-	mu      sync.Mutex
-	pollMu  sync.Mutex
-	path    string
-	service mailWatchService
-	now     func() time.Time
-	tasks   map[string]mailTask
-	loadErr error
+	mu       sync.Mutex
+	pollMu   sync.Mutex
+	path     string
+	service  mailWatchService
+	messages *mailMessageStore
+	now      func() time.Time
+	tasks    map[string]mailTask
+	loadErr  error
 }
 
 func newMailTaskStore(profile string, service mailWatchService) *mailTaskStore {
 	store := &mailTaskStore{
-		path:    filepath.Join(profile, mailTaskFileName),
-		service: service,
-		now:     time.Now,
-		tasks:   map[string]mailTask{},
+		path:     filepath.Join(profile, mailTaskFileName),
+		service:  service,
+		messages: newMailMessageStore(profile),
+		now:      time.Now,
+		tasks:    map[string]mailTask{},
 	}
 	store.load()
 	return store
@@ -95,6 +113,7 @@ func (m *mailTaskStore) load() {
 	for _, task := range file.Tasks {
 		if !validMailTaskID(task.ID) || !validClaudeID(task.AccountID) || !validMailbox(task.Recipient) ||
 			task.Started <= 0 || task.Expires <= task.Started || !validMailStatus(task.Status, task.Folder) ||
+			!validMailSyncState(task.Sync) || task.Sync == "synced" && !validMailMessageID(task.OriginalID) ||
 			seen[task.AccountID] {
 			m.loadErr = errors.New("邮件任务记录已损坏，请恢复备份")
 			return
@@ -234,6 +253,7 @@ func (m *mailTaskStore) pollOnce(ctx context.Context) {
 		}
 		m.mu.Unlock()
 	}
+	m.syncLocked(ctx)
 }
 
 // bindExisting attaches an ID already created by the Mini-side local
@@ -365,6 +385,15 @@ func (m *mailTaskStore) state(accountID string) (mailTaskState, bool) {
 	if status == "sync_failed" && state.Error == "" {
 		state.ErrorKind = "sync_failed"
 		state.Error = "邮件任务同步失败，请重新建立任务"
+	}
+	if status == "mail_received" {
+		state.OriginalSynced = task.Sync == "synced"
+		state.OriginalID = task.OriginalID
+		if task.SyncFailure != "" {
+			state.OriginalErrorKind = task.SyncKind
+			state.OriginalError = task.SyncFailure
+		}
+		state.OriginalRetryable = task.Sync == "failed"
 	}
 	return state, true
 }

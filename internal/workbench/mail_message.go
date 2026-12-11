@@ -28,7 +28,7 @@ import (
 const (
 	mailMessageDirName   = "mail"
 	mailMessagesDirName  = "messages"
-	mailMessageMaxBytes  = 2 << 20
+	mailMessageMaxBytes  = 10 << 20
 	mailMessagePartLimit = 1 << 20
 	mailMessageListLimit = 100
 	mailBodyLimit        = 256 << 10
@@ -160,6 +160,60 @@ func (m *mailMessageStore) read(accountID, id string) (mailMessageView, error) {
 		return mailMessageView{}, errors.New("邮件副本无法读取")
 	}
 	return parseMailMessage(accountID, id, data, info.ModTime())
+}
+
+// writeOriginal atomically stores one verified original in the account's
+// managed directory with owner-only permissions. The caller supplies a stable
+// SHA-256 identifier, so a repeated sync of the same message is a no-op.
+func (m *mailMessageStore) writeOriginal(accountID, id string, data []byte) (bool, error) {
+	dir, err := m.accountDir(accountID)
+	if err != nil {
+		return false, err
+	}
+	if !validMailMessageID(id) {
+		return false, errors.New("邮件标识无效")
+	}
+	if len(data) == 0 || len(data) > mailMessageMaxBytes {
+		return false, errors.New("邮件副本大小无效")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, errors.New("无法创建邮件目录")
+	}
+	path := filepath.Join(dir, id+".eml")
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() == int64(len(data)) {
+			return false, nil
+		}
+		return false, errors.New("已存在同标识但内容不同的邮件副本")
+	}
+	temp, err := os.CreateTemp(dir, ".mail-sync-*")
+	if err != nil {
+		return false, errors.New("无法创建邮件临时文件")
+	}
+	tempName := temp.Name()
+	defer os.Remove(tempName)
+	if err := temp.Chmod(0o600); err != nil {
+		temp.Close()
+		return false, errors.New("无法设置邮件副本权限")
+	}
+	if _, err := temp.Write(data); err != nil {
+		temp.Close()
+		return false, errors.New("无法写入邮件副本")
+	}
+	if err := temp.Sync(); err != nil {
+		temp.Close()
+		return false, errors.New("无法落盘邮件副本")
+	}
+	if err := temp.Close(); err != nil {
+		return false, errors.New("无法关闭邮件副本")
+	}
+	if err := os.Rename(tempName, path); err != nil {
+		return false, errors.New("无法保存邮件副本")
+	}
+	m.mu.Lock()
+	delete(m.cache, accountID+"/"+id)
+	m.mu.Unlock()
+	return true, nil
 }
 
 func validMailMessageID(id string) bool {

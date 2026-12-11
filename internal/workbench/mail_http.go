@@ -304,6 +304,37 @@ func mailWriteCreateError(w http.ResponseWriter, err error) {
 	}
 }
 
+// mailRetrySync lets the operator retry the original-body fetch after a
+// controlled failure. The service URL, token, and raw headers stay server-side.
+func (s *Server) mailRetrySync(w http.ResponseWriter, r *http.Request) {
+	accountID := r.PathValue("id")
+	if !validClaudeID(accountID) {
+		http.NotFound(w, r)
+		return
+	}
+	var input struct{}
+	if !readJSON(w, r, &input) {
+		return
+	}
+	controller := s.mailController()
+	if !controller.configured || controller.tasks == nil {
+		http.Error(w, "邮件服务尚未配置", http.StatusServiceUnavailable)
+		return
+	}
+	if _, err := s.mailAccount(accountID); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), mailSyncRequestTimeout)
+	defer cancel()
+	state, err := controller.tasks.retrySync(ctx, accountID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	mailJSONStatus(w, http.StatusOK, state)
+}
+
 func (s *Server) mailMessageDetail(w http.ResponseWriter, r *http.Request) {
 	accountID, messageID := r.PathValue("id"), r.PathValue("message")
 	if !validClaudeID(accountID) || !validMailMessageID(messageID) {

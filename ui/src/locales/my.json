@@ -3733,7 +3733,6 @@
   "每 5 秒轮询同一个任务；断线恢复后仍保留该编号。": "Polls the same task every 5 seconds; the ID survives a reconnect.",
   "尚未建立验证邮件任务。邮件到达仅表示收到验证邮件，登录结果以官方客户端为准。": "No verification mail task yet. Arrival only means the verification mail arrived; the official client confirms the login result.",
   "邮件副本": "Mail copies",
-  "暂无本机可读的邮件副本。服务只提供邮件元数据，正文需要员工授权的副本。": "No readable local mail copy yet. The service provides metadata only; a body needs a copy the employee is authorized to read.",
   "测试副本": "Test copy",
   "（无主题）": "(no subject)",
   "未知发件人": "Unknown sender",
@@ -3742,7 +3741,6 @@
   "发件人": "From",
   "收件人": "To",
   "时间": "Time",
-  "正文来自本机授权的邮件副本，不是从集中 Gmail 读取；链接只会在该账号的 Cage 浏览器中打开。": "The body comes from an authorized local mail copy, not from central Gmail; links open only in that account's Cage browser.",
   "尚未建立任务": "No task yet",
   "{0}（{1}）": "{0} ({1})",
   "垃圾邮件": "Spam",
@@ -3765,5 +3763,13 @@
   "任务由 mini 本机 start-test 创建，Cage 只绑定并确认编号与收件人。": "The task was created by the mini local start-test; Cage only binds it and confirms the ID and recipient.",
   "开始隔离测试任务": "Start isolated test task",
   "已向 mini 发起隔离测试任务，正在自动轮询。": "Started an isolated test task with the mini and polling automatically.",
-  "任务由 mini 测试接口创建，Cage 已取回 ID 并每 5 秒轮询。": "The task was created by the mini test endpoint; Cage has the ID and polls every 5 seconds."
+  "任务由 mini 测试接口创建，Cage 已取回 ID 并每 5 秒轮询。": "The task was created by the mini test endpoint; Cage has the ID and polls every 5 seconds.",
+  "邮件已到达，正在自动同步正文…": "အီးမေးလ်ရောက်ရှိပါပြီ။ ကိုယ်ထည်ကို အလိုအလျောက် ထပ်တူပြုနေသည်…",
+  "邮件已到达并已自动同步正文。登录结果请以官方客户端为准。": "အီးမေးလ်ရောက်ရှိပြီး ကိုယ်ထည်ကို အလိုအလျောက် ထပ်တူပြုပြီးပါပြီ။ အကောင့်ဝင်ရောက်မှု ရလဒ်ကို တရားဝင် client က အတည်ပြုပါသည်။",
+  "邮件正文已自动同步": "အီးမေးလ် ကိုယ်ထည်ကို အလိုအလျောက် ထပ်တူပြုပြီးပါပြီ",
+  "正在自动同步邮件正文": "အီးမေးလ် ကိုယ်ထည်ကို အလိုအလျောက် ထပ်တူပြုနေသည်",
+  "重新同步正文": "ကိုယ်ထည်ကို ပြန်လည် ထပ်တူပြုမည်",
+  "已重新请求同步邮件正文。": "အီးမေးလ် ကိုယ်ထည် ထပ်တူပြုမှုကို ထပ်မံတောင်းဆိုပြီးပါပြီ။",
+  "暂无本机可读的邮件副本。邮件到达后会自动同步正文。": "ဤစက်ပစ္စည်းတွင် ဖတ်နိုင်သော အီးမေးလ်မိတ္တူ မရှိသေးပါ။ အီးမေးလ်ရောက်ရှိလျှင် ကိုယ်ထည်ကို အလိုအလျောက် ထပ်တူပြုပါမည်။",
+  "正文由受信邮件服务在到件后自动同步到本机；链接只会在该账号的 Cage 浏览器中打开。": "မက်ဆေ့ချ်ရောက်ရှိလျှင် ယုံကြည်ရသော အီးမေးလ်ဝန်ဆောင်မှုက ကိုယ်ထည်ကို ဤစက်ပစ္စည်းသို့ အလိုအလျောက် ထပ်တူပြုပါသည်။ လင့်ခ်များကို ဤအကောင့်၏ Cage Chromium တွင်သာ ဖွင့်ပါသည်။"
 }

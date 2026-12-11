@@ -95,23 +95,22 @@ known-ID binding remains available as an explicit compatibility field
 (`task_id`) but the UI no longer requires it. A non-test account, a recipient
 outside the server mapping, or an active task of the other kind is rejected.
 
-## Authorized message copies
+## Managed message copies
 
-The service exposes Gmail metadata only. Cage never pulls message bodies from a
-central Gmail account and never forwards verification codes, login links, or
-sessions. To display a message the employee already may read, place its ordinary
-`.eml` copy at:
+A received, task-matched original is fetched automatically as described below
+and stored at:
 
 ```
-$CAGE_PROFILE/mail/messages/<account-id>/<message-id>.eml
+$CAGE_PROFILE/mail/messages/<account-id>/<sha256>.eml
 ```
 
-The copy is parsed on the trusted host: headers are reduced to sender,
+An operator may still place an ordinary copy manually; the store accepts it the
+same way. The copy is parsed on the trusted host: headers are reduced to sender,
 recipients, time and subject; HTML is sanitized; scripts, styles, images, forms
 and active URL schemes are dropped. Only `http`/`https` links without credentials
 are kept. Clicking one opens it through the existing account-browser path in the
 Debian account Chromium profile. Files named `test-*.eml` are marked as test
-copies in the UI.
+copies in the UI and are never removed by sync.
 
 ## Verification levels
 
@@ -125,3 +124,64 @@ injected opener. A real cross-host run additionally requires the deployed Mini
 test endpoint, a real sender, and a real copy of the received message. Those are
 reported separately; a fixture, a local fake service, or a manually displayed
 window is not end-to-end success.
+
+## Trusted original body
+
+The Mini service adds one task-scoped route; the existing `/v1/tasks` and
+`/v1/test-tasks` shapes are unchanged:
+
+```
+GET /v1/tasks/{task-id}/original
+Authorization: Bearer <local service token>
+```
+
+Mini returns `200 message/rfc822` only for a task it already matched to exactly
+one Gmail message (`mail_received`, with the matched Gmail message ID stored
+internally). The response carries `X-Cage-Original-Sha256`,
+`X-Cage-Original-Recipient`, `X-Cage-Original-Folder`, and
+`X-Cage-Original-Size`. There is no Gmail list, search, or arbitrary mailbox
+route: the path is derived from a task ID Cage created, the lookup key is that
+task's stored matched message ID, and the decoded RFC 5322 bytes must still be
+addressed to exactly the task recipient before anything is returned.
+
+| Result | Meaning |
+| --- | --- |
+| `401` | Missing or wrong service bearer token. |
+| `403` | The Gmail credential cannot read the original (`gmail.readonly` missing), or the message recipient does not match the task. |
+| `404` | No such task. |
+| `409` | The task has not received a mail, or it has no matched original (for example an older task created before this field existed). |
+| `413` | The original exceeds the 10 MiB limit. |
+| `503` | Gmail is temporarily unavailable; safe to retry later. |
+
+Mini caps the raw message at 10 MiB and the Gmail JSON response at the matching
+base64 envelope size. It never logs the bearer token, OAuth token, client
+secret, raw headers, or message bytes.
+
+## Automatic body sync
+
+After the five-second poll adopts `mail_received`, Cage calls the task-scoped
+route with its own bearer token, using the configured origin only, no redirects,
+a bounded timeout, and a 10 MiB response cap. Before writing anything it
+re-checks:
+
+- `X-Cage-Original-Recipient` equals the server-owned mailbox for this account;
+- `X-Cage-Original-Folder` equals the arrived folder;
+- the recomputed SHA-256 equals `X-Cage-Original-Sha256`;
+- the raw message parses as MIME and its `To` is exactly the account mailbox.
+
+The verified bytes are stored atomically at
+`mail/messages/<account-id>/<sha256>.eml` with mode `0600`. The SHA-256 makes
+repeat polls and duplicate deliveries idempotent. A failed sync never downgrades
+`mail_received`: the task keeps its arrival state and the UI shows a separate
+original-sync notice.
+
+Transient failures (`503`, `404`, `409`) retry with exponential backoff capped
+at five minutes and stop after eight attempts. Permanent failures (`401`,
+`403`, scope not upgraded, oversized, MIME/recipient mismatch) stop automatic
+retries and expose a manual `POST /api/mail/accounts/{id}/sync` retry. The URL,
+token, raw headers, and identity file remain server-only and are never included
+in state responses.
+
+`gmail.readonly` is the minimum scope for `format=raw`:
+`https://www.googleapis.com/auth/gmail.readonly`. A new consent is required
+once; after that the same service token and task route are used unchanged.

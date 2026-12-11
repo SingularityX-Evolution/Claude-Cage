@@ -479,6 +479,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/mail", s.mailState)
 	mux.HandleFunc("POST /api/mail/accounts/{id}/tasks", s.mailCreateTask)
 	mux.HandleFunc("POST /api/mail/test-tasks", s.mailCreateTestTask)
+	mux.HandleFunc("POST /api/mail/accounts/{id}/sync", s.mailRetrySync)
 	mux.HandleFunc("GET /api/mail/accounts/{id}/messages/{message}", s.mailMessageDetail)
 	mux.HandleFunc("POST /api/mail/accounts/{id}/messages/{message}/open-link", s.mailOpenLink)
 	mux.HandleFunc("GET /api/token-usage", s.usage().get)

@@ -11,10 +11,13 @@ import {
   mailAccountName,
   mailMessagePath,
   mailOpenLinkPath,
+  mailOriginalNotice,
+  mailOriginalTone,
   mailRemainingLabel,
   mailStatusLabel,
   mailStatusNotice,
   mailStatusTone,
+  mailSyncPath,
   mailTaskPath,
   messageLinkTarget,
 } from "./mail.mjs";
@@ -82,13 +85,23 @@ export function useMail(visible) {
     if (!isPlainWebLink(url)) throw new Error("只能打开邮件中的普通网页链接");
     return api(mailOpenLinkPath(accountID, messageID), { url });
   }, []);
-  return { state, error, busy, load, createTask, createTestTask, openLink };
+  const retrySync = useCallback(async (accountID) => {
+    setBusy(accountID);
+    try {
+      const task = await api(mailSyncPath(accountID), {});
+      await load();
+      return task;
+    } finally {
+      setBusy("");
+    }
+  }, [load]);
+  return { state, error, busy, load, createTask, createTestTask, openLink, retrySync };
 }
 
 export function MailPanel({ visible = true, onStatus }) {
   const tr = useTranslation();
   const language = activeInterfaceLanguage();
-  const { state, error, busy, load, createTask, createTestTask, openLink } = useMail(visible);
+  const { state, error, busy, load, createTask, createTestTask, openLink, retrySync } = useMail(visible);
   const [selected, setSelected] = useState("");
   const [selectedMessage, setSelectedMessage] = useState("");
   const [message, setMessage] = useState(null);
@@ -141,6 +154,17 @@ export function MailPanel({ visible = true, onStatus }) {
     try {
       await createTestTask(account.account_id);
       setNotice(tr("已向 mini 发起隔离测试任务，正在自动轮询。"));
+    } catch (e) {
+      setNotice(e.message);
+    }
+  };
+
+  const retryOriginal = async () => {
+    if (!account) return;
+    setNotice("");
+    try {
+      await retrySync(account.account_id);
+      setNotice(tr("已重新请求同步邮件正文。"));
     } catch (e) {
       setNotice(e.message);
     }
@@ -252,6 +276,16 @@ export function MailPanel({ visible = true, onStatus }) {
                     <p className="mail-task-note">{tr("任务由 mini 测试接口创建，Cage 已取回 ID 并每 5 秒轮询。")}</p>
                   )}
                   {mailStatusNotice(account.task) && <p className="mail-task-notice">{mailStatusNotice(account.task)}</p>}
+                  {account.task.status === "mail_received" && (
+                    <div className={`mail-original-sync ${mailOriginalTone(account.task)}`}>
+                      <span>{mailOriginalNotice(account.task)}</span>
+                      {account.task.original_retryable && (
+                        <button className="text-button" disabled={busy !== ""} onClick={retryOriginal}>
+                          <RefreshCw size={14} />{tr("重新同步正文")}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </article>
               ) : (
                 <p className="mail-task-empty">{tr("尚未建立验证邮件任务。邮件到达仅表示收到验证邮件，登录结果以官方客户端为准。")}</p>
@@ -260,7 +294,7 @@ export function MailPanel({ visible = true, onStatus }) {
               <div className="mail-messages">
                 <h4>{tr("邮件副本")}<span>{account.messages?.length || 0}</span></h4>
                 {!account.messages?.length ? (
-                  <p className="mail-empty">{tr("暂无本机可读的邮件副本。服务只提供邮件元数据，正文需要员工授权的副本。")}</p>
+                  <p className="mail-empty">{tr("暂无本机可读的邮件副本。邮件到达后会自动同步正文。")}</p>
                 ) : (
                   <ul>
                     {account.messages.map((item) => (
@@ -302,7 +336,7 @@ export function MailPanel({ visible = true, onStatus }) {
                         dangerouslySetInnerHTML={{ __html: message.body_html || "" }} />
                       <footer>
                         <Inbox size={14} />
-                        {tr("正文来自本机授权的邮件副本，不是从集中 Gmail 读取；链接只会在该账号的 Cage 浏览器中打开。")}
+                        {tr("正文由受信邮件服务在到件后自动同步到本机；链接只会在该账号的 Cage 浏览器中打开。")}
                       </footer>
                     </>
                   )}

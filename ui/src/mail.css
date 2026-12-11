@@ -339,3 +339,22 @@
   color: var(--ink);
   font: inherit;
 }
+
+.mail-original-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.mail-original-sync.received {
+  color: var(--green);
+}
+.mail-original-sync.error {
+  color: var(--danger);
+}
+.mail-original-sync.pending {
+  color: var(--accent);
+}

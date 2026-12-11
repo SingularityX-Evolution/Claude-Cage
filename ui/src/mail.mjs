@@ -31,8 +31,26 @@ export function mailStatusNotice(task) {
   if (task.timeout_message) return task.timeout_message;
   if (task.error) return task.error;
   if (task.status === "pending" && task.countdown_ended) return translate("五分钟窗口已结束，正在向服务端确认最终状态。");
-  if (task.status === "mail_received") return translate("邮件已到达。登录结果请以官方客户端为准。");
+  if (task.status === "mail_received") {
+    if (task.original_error) return task.original_error;
+    if (!task.original_synced) return translate("邮件已到达，正在自动同步正文…");
+    return translate("邮件已到达并已自动同步正文。登录结果请以官方客户端为准。");
+  }
   return "";
+}
+
+export function mailOriginalNotice(task) {
+  if (!task || task.status !== "mail_received") return "";
+  if (task.original_error) return task.original_error;
+  if (task.original_synced) return translate("邮件正文已自动同步");
+  return translate("正在自动同步邮件正文");
+}
+
+export function mailOriginalTone(task) {
+  if (!task || task.status !== "mail_received") return "idle";
+  if (task.original_error) return "error";
+  if (task.original_synced) return "received";
+  return "pending";
 }
 
 export function mailRemainingLabel(task) {
@@ -81,6 +99,10 @@ export function mailOpenLinkPath(accountID, messageID) {
 
 export function mailTaskPath(accountID) {
   return `/mail/accounts/${encodeURIComponent(String(accountID))}/tasks`;
+}
+
+export function mailSyncPath(accountID) {
+  return `/mail/accounts/${encodeURIComponent(String(accountID))}/sync`;
 }
 
 // The server is authoritative; this mirror keeps a malformed or active URI out

@@ -3,6 +3,8 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,12 +28,19 @@ const (
 	mailWatchTaskWindow    = 300 * time.Second
 	mailWatchTimeoutNotice = "五分钟内未检测到验证邮件"
 	mailWatchBodyLimit     = 64 << 10
+	mailOriginalTimeout    = 25 * time.Second
 )
+
+// A test may lower the original cap; production keeps the fixed limit.
+var mailOriginalMaxBytes = 10 << 20
 
 var (
 	errMailWatchUnauthorized = errors.New("mail watch rejected the service credential")
 	errMailWatchUnavailable  = errors.New("mail watch is unavailable")
 	errMailWatchRejected     = errors.New("mail watch rejected the request")
+	errMailOriginalForbidden = errors.New("mail watch forbids reading the original")
+	errMailOriginalTooLarge  = errors.New("mail original exceeds the size limit")
+	errMailOriginalInvalid   = errors.New("mail original metadata is invalid")
 )
 
 // mailWatchConfig is deliberately small: endpoint and bearer token only.
@@ -94,6 +103,16 @@ type mailWatchService interface {
 	CreateTask(context.Context, string) (mailTaskView, error)
 	CreateTestTask(context.Context, string) (mailTaskView, error)
 	GetTask(context.Context, string) (mailTaskView, error)
+	Original(context.Context, string) (mailOriginal, error)
+}
+
+// mailOriginal is the one RFC 5322 message bound to an already matched task.
+// The trusted service supplies a SHA-256 that Cage recomputes before storing.
+type mailOriginal struct {
+	Data      []byte
+	SHA256    string
+	Recipient string
+	Folder    string
 }
 
 type mailWatchClient struct {
@@ -160,6 +179,78 @@ func (c *mailWatchClient) GetTask(ctx context.Context, id string) (mailTaskView,
 		return mailTaskView{}, statusError(status)
 	}
 	return decodeMailTask(body, "")
+}
+
+// Original fetches the single raw message bound to an already matched task.
+// There is no list or search call; the path is derived only from a task ID that
+// Cage itself persisted. Redirects are still refused and the body is capped.
+func (c *mailWatchClient) Original(ctx context.Context, id string) (mailOriginal, error) {
+	if !validMailTaskID(id) {
+		return mailOriginal{}, errMailWatchRejected
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		c.baseURL+"/v1/tasks/"+url.PathEscape(id)+"/original", nil)
+	if err != nil {
+		return mailOriginal{}, errMailWatchRejected
+	}
+	request.Header.Set("Authorization", "Bearer "+c.token)
+	request.Header.Set("Accept", "message/rfc822, application/octet-stream")
+	client := *c.http
+	client.Timeout = mailOriginalTimeout
+	response, err := client.Do(request)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return mailOriginal{}, err
+		}
+		return mailOriginal{}, errMailWatchUnavailable
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized:
+		return mailOriginal{}, errMailWatchUnauthorized
+	case http.StatusForbidden:
+		return mailOriginal{}, errMailOriginalForbidden
+	case http.StatusRequestEntityTooLarge:
+		return mailOriginal{}, errMailOriginalTooLarge
+	default:
+		if statusError := statusError(response.StatusCode); statusError != nil {
+			return mailOriginal{}, statusError
+		}
+		return mailOriginal{}, errMailWatchRejected
+	}
+	contentType := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
+	if contentType != "message/rfc822" && contentType != "application/octet-stream" {
+		return mailOriginal{}, errMailOriginalInvalid
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, int64(mailOriginalMaxBytes)+1))
+	if err != nil {
+		return mailOriginal{}, errMailWatchUnavailable
+	}
+	if len(data) == 0 {
+		return mailOriginal{}, errMailOriginalInvalid
+	}
+	if len(data) > mailOriginalMaxBytes {
+		return mailOriginal{}, errMailOriginalTooLarge
+	}
+	digest := sha256.Sum256(data)
+	sum := hex.EncodeToString(digest[:])
+	if !strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Cage-Original-Sha256")), sum) {
+		return mailOriginal{}, errMailOriginalInvalid
+	}
+	recipient := strings.TrimSpace(response.Header.Get("X-Cage-Original-Recipient"))
+	if !validMailbox(recipient) {
+		return mailOriginal{}, errMailOriginalInvalid
+	}
+	folder := strings.TrimSpace(response.Header.Get("X-Cage-Original-Folder"))
+	if folder != "INBOX" && folder != "SPAM" {
+		return mailOriginal{}, errMailOriginalInvalid
+	}
+	size := strings.TrimSpace(response.Header.Get("X-Cage-Original-Size"))
+	if size != "" && size != itoaInt(len(data)) {
+		return mailOriginal{}, errMailOriginalInvalid
+	}
+	return mailOriginal{Data: data, SHA256: sum, Recipient: recipient, Folder: folder}, nil
 }
 
 func (c *mailWatchClient) request(ctx context.Context, method, path string, body any) ([]byte, int, error) {
