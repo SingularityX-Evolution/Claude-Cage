@@ -643,6 +643,74 @@ func TestSSODisabledKeepsLocalWorkbench(t *testing.T) {
 	}
 }
 
+func TestSSOClaimNamesAcceptCasdoorPascalCase(t *testing.T) {
+	// Unit-level: exact lowercase, camelCase and JWT-Custom PascalCase resolve.
+	claims := map[string]any{"Email": "Alice@Singularity-X.ai", "DisplayName": "Alice", "EmailVerified": true, "IsForbidden": false, "Sub": "s-1"}
+	if got := claimsString(claims, "displayName", "DisplayName"); got != "Alice" {
+		t.Fatalf("display name: %q", got)
+	}
+	if got := claimsString(claims, "sub"); got != "s-1" {
+		t.Fatalf("sub: %q", got)
+	}
+	if !claimsBool(claims, "email_verified", "EmailVerified") {
+		t.Fatal("EmailVerified not recognized")
+	}
+	if claimsBool(claims, "isForbidden", "IsForbidden") {
+		t.Fatal("IsForbidden=false read as true")
+	}
+	if got := claimsEmail(claims); got != "Alice@Singularity-X.ai" {
+		t.Fatalf("email: %q", got)
+	}
+
+	// Integration: an IdP that exposes only PascalCase custom fields still logs
+	// in, maps by email and reports the verified flag.
+	h := newSSOHarness(t)
+	h.idp.mu.Lock()
+	h.idp.mutate = func(claims map[string]any) {
+		claims["sub"] = "subject-alice"
+		delete(claims, "email")
+		delete(claims, "displayName")
+		claims["Email"] = "alice@singularity-x.ai"
+		claims["DisplayName"] = "Alice Custom"
+		claims["EmailVerified"] = true
+		claims["IsForbidden"] = false
+	}
+	h.idp.mu.Unlock()
+	h.idp.setUserinfo(map[string]any{
+		"sub": "subject-alice", "Email": "alice@singularity-x.ai",
+		"DisplayName": "Alice Custom", "EmailVerified": true, "IsForbidden": false,
+	})
+	token, err := h.loginWithMutate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := h.status(token)
+	if !view.Authenticated || view.Employee == nil || view.Employee.Email != "alice@singularity-x.ai" || !view.Employee.EmailVerified {
+		t.Fatalf("PascalCase claims login: %+v", view.Employee)
+	}
+}
+
+func TestSSORejectsPascalCaseIsForbidden(t *testing.T) {
+	h := newSSOHarness(t)
+	h.idp.mu.Lock()
+	h.idp.mutate = func(claims map[string]any) {
+		claims["sub"] = "subject-alice"
+		delete(claims, "isForbidden")
+		claims["IsForbidden"] = true
+	}
+	h.idp.mu.Unlock()
+	h.idp.setUserinfo(map[string]any{
+		"sub": "subject-alice", "email": "alice@singularity-x.ai", "IsForbidden": true,
+	})
+	location, _, err := h.callbackLocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(location, "sso_error=forbidden") {
+		t.Fatalf("PascalCase IsForbidden not rejected: %q", location)
+	}
+}
+
 func TestSSOConfidentialClientSendsClientSecret(t *testing.T) {
 	h := newSSOHarness(t)
 	h.idp.mu.Lock()

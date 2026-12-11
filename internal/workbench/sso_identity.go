@@ -143,31 +143,57 @@ func validateSSOEmployees(employees []ssoEmployeeIdentity, accounts map[string]s
 // claimsEmail extracts the employee email from merged ID token and userinfo
 // claims. Casdoor returns both `email` and `preferred_username` depending on
 // the deployment, so the explicit email always wins.
+// claimValue finds a claim by any of its known names. OIDC standard claims are
+// lowercase, but Casdoor JWT-Custom fields are commonly PascalCase
+// (Email/DisplayName/IsForbidden), so matching falls back to a case-insensitive
+// scan after the exact names.
+func claimValue(claims map[string]any, keys ...string) (any, bool) {
+	for _, key := range keys {
+		if value, ok := claims[key]; ok {
+			return value, true
+		}
+	}
+	for _, key := range keys {
+		for existing, value := range claims {
+			if strings.EqualFold(existing, key) {
+				return value, true
+			}
+		}
+	}
+	return nil, false
+}
+
 func claimsEmail(claims map[string]any) string {
-	for _, key := range []string{"email", "preferred_username", "upn"} {
-		if value, ok := claims[key].(string); ok {
-			value = strings.TrimSpace(value)
-			if value != "" && validMailbox(value) {
-				return value
+	for _, key := range []string{"email", "Email", "preferred_username", "preferredUsername", "PreferredUsername", "upn", "UPN"} {
+		if value, ok := claimValue(claims, key); ok {
+			text, _ := value.(string)
+			text = strings.TrimSpace(text)
+			if text != "" && validMailbox(text) {
+				return text
 			}
 		}
 	}
 	return ""
 }
 
-func claimsString(claims map[string]any, key string) string {
-	if value, ok := claims[key].(string); ok {
-		return strings.TrimSpace(value)
+func claimsString(claims map[string]any, keys ...string) string {
+	if value, ok := claimValue(claims, keys...); ok {
+		text, _ := value.(string)
+		return strings.TrimSpace(text)
 	}
 	return ""
 }
 
-func claimsBool(claims map[string]any, key string) bool {
-	switch value := claims[key].(type) {
+func claimsBool(claims map[string]any, keys ...string) bool {
+	value, ok := claimValue(claims, keys...)
+	if !ok {
+		return false
+	}
+	switch typed := value.(type) {
 	case bool:
-		return value
+		return typed
 	case string:
-		return strings.EqualFold(value, "true") || value == "1"
+		return strings.EqualFold(typed, "true") || typed == "1"
 	default:
 		return false
 	}

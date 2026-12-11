@@ -31,15 +31,16 @@ type ssoPending struct {
 // unlocked, the employee session decides which managed accounts and mailboxes
 // the request may reach.
 type ssoSession struct {
-	Subject     string
-	Email       string
-	DisplayName string
-	Title       string
-	Tag         string
-	IsAdmin     bool
-	Accounts    map[string]string
-	Issued      time.Time
-	Expires     time.Time
+	Subject       string
+	Email         string
+	DisplayName   string
+	Title         string
+	Tag           string
+	IsAdmin       bool
+	EmailVerified bool
+	Accounts      map[string]string
+	Issued        time.Time
+	Expires       time.Time
 }
 
 func (e ssoSession) authorized(accountID string) bool {

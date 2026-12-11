@@ -18,14 +18,15 @@ type ssoEmployeeAccountView struct {
 }
 
 type ssoEmployeeView struct {
-	Subject     string                   `json:"subject,omitempty"`
-	Email       string                   `json:"email"`
-	DisplayName string                   `json:"display_name,omitempty"`
-	Title       string                   `json:"title,omitempty"`
-	Tag         string                   `json:"tag,omitempty"`
-	IsAdmin     bool                     `json:"is_admin"`
-	Accounts    []ssoEmployeeAccountView `json:"accounts"`
-	ExpiresAt   int64                    `json:"expires_at"`
+	Subject       string                   `json:"subject,omitempty"`
+	Email         string                   `json:"email"`
+	DisplayName   string                   `json:"display_name,omitempty"`
+	Title         string                   `json:"title,omitempty"`
+	Tag           string                   `json:"tag,omitempty"`
+	IsAdmin       bool                     `json:"is_admin"`
+	EmailVerified bool                     `json:"email_verified"`
+	Accounts      []ssoEmployeeAccountView `json:"accounts"`
+	ExpiresAt     int64                    `json:"expires_at"`
 }
 
 type ssoStatusView struct {
@@ -72,14 +73,15 @@ func (s *Server) ssoStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	view.Authenticated = true
 	view.Employee = &ssoEmployeeView{
-		Subject:     session.Subject,
-		Email:       session.Email,
-		DisplayName: session.DisplayName,
-		Title:       session.Title,
-		Tag:         session.Tag,
-		IsAdmin:     session.IsAdmin,
-		Accounts:    []ssoEmployeeAccountView{},
-		ExpiresAt:   session.Expires.Unix(),
+		Subject:       session.Subject,
+		Email:         session.Email,
+		DisplayName:   session.DisplayName,
+		Title:         session.Title,
+		Tag:           session.Tag,
+		IsAdmin:       session.IsAdmin,
+		EmailVerified: session.EmailVerified,
+		Accounts:      []ssoEmployeeAccountView{},
+		ExpiresAt:     session.Expires.Unix(),
 	}
 	for accountID, mailbox := range session.Accounts {
 		view.Employee.Accounts = append(view.Employee.Accounts, ssoEmployeeAccountView{AccountID: accountID, Mailbox: mailbox})
@@ -184,7 +186,7 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 		s.redirectSSOError(w, r, pending.returnPath, "provider")
 		return
 	}
-	if subject, ok := userinfo["sub"].(string); ok && subject != "" && subject != claimsString(claims, "sub") {
+	if subject := claimsString(userinfo, "sub"); subject != "" && subject != claimsString(claims, "sub") {
 		s.redirectSSOError(w, r, pending.returnPath, "provider")
 		return
 	}
@@ -199,7 +201,7 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 		s.redirectSSOError(w, r, pending.returnPath, "provider")
 		return
 	}
-	if claimsBool(merged, "isForbidden") {
+	if claimsBool(merged, "isForbidden", "IsForbidden", "is_forbidden") {
 		s.redirectSSOError(w, r, pending.returnPath, "forbidden")
 		return
 	}
@@ -223,13 +225,14 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := ssoSession{
-		Subject:     subject,
-		Email:       firstNonEmpty(email, canonicalEmployeeEmail(employee.Email)),
-		DisplayName: firstNonEmpty(employee.DisplayName, claimsString(merged, "displayName"), claimsString(merged, "name")),
-		Title:       claimsString(merged, "title"),
-		Tag:         claimsString(merged, "tag"),
-		IsAdmin:     employee.IsAdmin || claimsBool(merged, "isAdmin"),
-		Accounts:    accounts,
+		Subject:       subject,
+		Email:         firstNonEmpty(email, canonicalEmployeeEmail(employee.Email)),
+		DisplayName:   firstNonEmpty(employee.DisplayName, claimsString(merged, "displayName", "DisplayName", "name", "Name")),
+		Title:         claimsString(merged, "title", "Title"),
+		Tag:           claimsString(merged, "tag", "Tag"),
+		IsAdmin:       employee.IsAdmin || claimsBool(merged, "isAdmin", "IsAdmin"),
+		EmailVerified: claimsBool(merged, "email_verified", "EmailVerified", "emailVerified"),
+		Accounts:      accounts,
 	}
 	token := service.sessions.create(session)
 	s.setSSOCookie(w, token)
@@ -285,7 +288,8 @@ func mergeSSOClaims(claims, userinfo map[string]any) map[string]any {
 			merged[key] = value
 		}
 	}
-	if claimsBool(claims, "isForbidden") || claimsBool(userinfo, "isForbidden") {
+	if claimsBool(claims, "isForbidden", "IsForbidden", "is_forbidden") ||
+		claimsBool(userinfo, "isForbidden", "IsForbidden", "is_forbidden") {
 		merged["isForbidden"] = true
 	}
 	return merged

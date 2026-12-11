@@ -97,15 +97,41 @@ Casdoor 侧需要（真实联调前由定海确认）：
 - 浏览器验证：本地伪造 OIDC IdP（真实 RSA/JWKS、discovery、PKCE、state/nonce、userinfo、
   登出）+ `ego-browser`，不抢占主人屏幕。截图与步骤见 `docs/sso-e2e/README.md`。
 
-## 真实联调前提
+## 真实飞书 Casdoor 联调（2026-12-12）
 
-拿到定海确认的 Casdoor `organization` / `application` / `client_id` / `redirect_uri` /
-员工邮箱字段后：
+在隔离试点 `~/.cage-mail-pilot`（`http://localhost:17779`）使用 Casdoor 试点应用
+`admin/claude-cage-pilot`（员工组织 `singularity-x`，Provider `admin/feishu`，
+RS256，JWT-Custom 含 `Email`、`EmailVerified`、`DisplayName`、`IsForbidden`）
+完成真实登录：
 
-1. 在 Casdoor 注册回调地址并授予 `openid profile email`；
-2. 在服务端配置表中填入真实值（不要提交到仓库）；
-3. 用真实员工账号验证登录、拒绝非允许域、拒绝未映射员工和登出；
-4. 确认 Casdoor 的 `isForbidden`、`displayName`、`tag`、`title` 字段实际返回位置；
-5. 若使用 confidential client，再验证 `client_secret` 的 token 端点交换。
+- Discovery / JWKS：完整可读，JWKS 含 RSA `RS256` 公钥（`kid=cert-built-in`，
+  `kty=RSA`，`use=sig`）。
+- 授权请求：`client_id=6f8654d04b6900daa874`、`response_type=code`、
+  `code_challenge_method=S256`、`redirect_uri=http://localhost:17779/api/sso/callback`、
+  `scope=openid profile email`；纯 PKCE，不发送 `client_secret`。
+- 浏览器经 `accounts.feishu.cn` 授权一次（无需扫码或密码），
+  `/api/sso/callback` 换码成功、无 `sso_error`；服务端完成 RS256 验签与
+  `iss`/`aud`/`exp`/`iat`/`nonce` 校验。
+- 员工字段（脱敏）：`sub` 为 35 字符、前缀 `ou_f`、不含连字符；
+  `email` 稳定为 `t***@singularity-x.ai`；`email_verified=true`；
+  `displayName` 为真实姓名（`田**`）；`isForbidden` 未阻止登录（false/absent）。
+- 授权隔离：`/api/mail` 只返回映射账号（`c1e6…4e30`）及其既有 4 封邮件；
+  `/api/claude-accounts` 只返回 1 个账号；跨员工账号 ID 的任务/原件请求返回
+  `403`；登出后 `authenticated=false`，`/api/mail` 与 `/api/claude-accounts`
+  恢复 `401`；`CAGE_MAIL_TEST_ENTRY` 保持关闭。
+- 兼容性修复：claim 查找同时支持 `email`/`Email`、`displayName`/`DisplayName`、
+  `emailVerified`/`EmailVerified`、`isForbidden`/`IsForbidden`/`is_forbidden`
+  （bool 或字符串），并在员工状态中增加 `email_verified`；已补单测。
+- 证据：本地 `~/.cage-mail-pilot/evidence/2026-12-12-real-feishu-e2e.json`
+  与 7 张 `ego-browser` 截图，未提交到 Git/PR。Cage 不保留原始 ID Token、
+  access token 或 Cookie，证据中不含原始 JWT。
 
-在上述真实配置到位前，PR #2 只用伪造 IdP 验证协议与授权边界，不宣称已完成真实飞书联调。
+## 上线前仍需
+
+1. 为正式 workbench 地址在 Casdoor 注册新的精确回调地址，并替换
+   `CAGE_SSO_REDIRECT_URL`；
+2. 按部署方式确认 `CAGE_SSO_CLIENT_ID` 与是否需要 `CAGE_SSO_CLIENT_SECRET`；
+3. 用正式员工名单维护 `mail-identities.json` v2 的 `employees` 映射，
+   不要把真实映射文件提交进仓库；
+4. 若 IdP 侧调整 `JWT-Custom` 字段名，用 `TestSSOClaimNamesAcceptCasdoorPascalCase`
+   同类的用例先覆盖再上线。
