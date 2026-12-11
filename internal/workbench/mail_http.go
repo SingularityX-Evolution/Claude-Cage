@@ -26,7 +26,8 @@ type mailController struct {
 	messages     *mailMessageStore
 }
 
-func newMailController(profile string, lookup func(string) (string, bool)) *mailController {
+func (s *Server) newMailController() *mailController {
+	profile, lookup := s.profile, s.lookupEnv
 	controller := &mailController{
 		identities:   map[string]string{},
 		testAccounts: map[string]bool{},
@@ -39,20 +40,18 @@ func newMailController(profile string, lookup func(string) (string, bool)) *mail
 		controller.service = newMailWatchClient(config)
 		controller.tasks = newMailTaskStore(profile, controller.service)
 	}
-	if identities, testAccounts, err := loadMailIdentities(profile); err != nil {
+	if mapping, err := s.mailIdentitySnapshot(); err != nil {
 		controller.identityErr = err.Error()
 	} else {
-		controller.identities = identities
-		controller.testAccounts = testAccounts
+		controller.identities = mapping.Accounts
+		controller.testAccounts = mapping.TestAccounts
 	}
-	if lookup != nil {
-		enabled, _ := lookup(mailTestEntryEnv)
-		if enabled == "1" || strings.EqualFold(enabled, "true") {
-			if len(controller.testAccounts) == 0 {
-				controller.testErr = "隔离测试入口需要服务端配置测试账号"
-			} else {
-				controller.testEntry = true
-			}
+	enabled, _ := lookup(mailTestEntryEnv)
+	if enabled == "1" || strings.EqualFold(enabled, "true") {
+		if len(controller.testAccounts) == 0 {
+			controller.testErr = "隔离测试入口需要服务端配置测试账号"
+		} else {
+			controller.testEntry = true
 		}
 	}
 	return controller
@@ -69,7 +68,7 @@ func (s *Server) mailController() *mailController {
 	s.mailMu.Lock()
 	defer s.mailMu.Unlock()
 	if s.mailCtl == nil {
-		s.mailCtl = newMailController(s.profile, s.lookupEnv)
+		s.mailCtl = s.newMailController()
 	}
 	return s.mailCtl
 }
@@ -111,7 +110,7 @@ func (s *Server) mailState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, account := range list.Accounts {
-		if !s.ssoVisibleAccount(r, account.ID) {
+		if !ssoMailAccount(r, account.ID) {
 			continue
 		}
 		state := mailAccountState{
@@ -219,6 +218,10 @@ func (s *Server) mailCreateTestTask(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
+	if !ssoMailAccount(r, input.AccountID) {
+		employeeDenied(w)
+		return
+	}
 	controller := s.mailController()
 	if !controller.testEntry {
 		http.NotFound(w, r)
@@ -239,20 +242,6 @@ func (s *Server) mailCreateTestTask(w http.ResponseWriter, r *http.Request) {
 	if !controller.testAccounts[input.AccountID] {
 		http.Error(w, "该账号不是服务端配置的测试账号", http.StatusForbidden)
 		return
-	}
-	// Under SSO the isolated test entry is still bound to the signed-in
-	// employee: a test account that belongs to someone else is refused before
-	// any service call, and the recipient always comes from the server map.
-	if service := s.ssoService(); service != nil && service.config.enabled {
-		session, ok := s.ssoEmployeeSession(r)
-		if !ok {
-			http.Error(w, "请先使用飞书登录", http.StatusUnauthorized)
-			return
-		}
-		if !session.authorized(input.AccountID) {
-			http.Error(w, "无权访问该测试账号", http.StatusForbidden)
-			return
-		}
 	}
 	recipient := controller.identities[input.AccountID]
 	if recipient == "" {

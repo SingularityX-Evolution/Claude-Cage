@@ -29,6 +29,10 @@ func claudeAuthorizationURL(raw string) bool {
 }
 
 func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
+	terminal := s.terminals.get(r.PathValue("id"))
+	if !allowTerminal(w, r, terminal) {
+		return
+	}
 	var input struct {
 		URL  string `json:"url"`
 		Open bool   `json:"open,omitempty"`
@@ -40,7 +44,6 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请选择 Claude 官方授权链接", 400)
 		return
 	}
-	terminal := s.terminals.get(r.PathValue("id"))
 	if terminal == nil {
 		http.NotFound(w, r)
 		return
@@ -67,6 +70,10 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 	a, err := s.accountForRoute(terminal.accountID())
 	if err != nil {
 		requestError(w, err)
+		return
+	}
+	if e, scoped := scopedEmployee(r.Context()); scoped && (!e.authorized(a.ID) || !a.BrowserProfile) {
+		employeeDenied(w)
 		return
 	}
 	login := terminal.id

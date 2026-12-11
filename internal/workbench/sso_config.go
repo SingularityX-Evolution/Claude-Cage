@@ -64,7 +64,7 @@ func loadSSOConfig(lookup func(string) (string, bool)) (ssoConfig, error) {
 	if err != nil || !safeSSOEndpoint(parsedIssuer) || parsedIssuer.RawQuery != "" || parsedIssuer.Fragment != "" {
 		return ssoConfig{enabled: true}, errors.New("CAGE_SSO_ISSUER 必须是有效的 HTTPS 地址")
 	}
-	config.issuer = strings.TrimRight(parsedIssuer.String(), "/")
+	config.issuer = issuer
 
 	clientID, _ := lookup(ssoClientIDEnv)
 	clientID = strings.TrimSpace(clientID)
@@ -94,7 +94,7 @@ func loadSSOConfig(lookup func(string) (string, bool)) (ssoConfig, error) {
 
 	domains, _ := lookup(ssoAllowedDomainsEnv)
 	for _, entry := range strings.Split(domains, ",") {
-		domain := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(entry, "@")))
+		domain := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(entry), "@"))
 		if domain == "" {
 			continue
 		}
@@ -104,6 +104,9 @@ func loadSSOConfig(lookup func(string) (string, bool)) (ssoConfig, error) {
 		config.allowedDomains = append(config.allowedDomains, domain)
 	}
 
+	if strings.TrimSpace(domains) != "" && len(config.allowedDomains) == 0 {
+		return ssoConfig{enabled: true}, errors.New("CAGE_SSO_ALLOWED_DOMAINS 缺少有效域名")
+	}
 	scopes, _ := lookup(ssoScopesEnv)
 	scopes = strings.TrimSpace(scopes)
 	if scopes == "" {
@@ -177,13 +180,16 @@ func (c ssoConfig) emailAllowedDomain(email string) bool {
 	if len(c.allowedDomains) == 0 {
 		return true
 	}
-	at := strings.LastIndex(email, "@")
+	if canonicalEmployeeEmail(email) == "" {
+		return false
+	}
+	at := strings.IndexByte(email, '@')
 	if at <= 0 || at == len(email)-1 {
 		return false
 	}
 	domain := strings.ToLower(email[at+1:])
 	for _, allowed := range c.allowedDomains {
-		if domain == allowed || strings.HasSuffix(domain, "."+allowed) {
+		if domain == allowed {
 			return true
 		}
 	}

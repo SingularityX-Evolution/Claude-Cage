@@ -113,13 +113,18 @@ func (s *Server) ssoLogin(w http.ResponseWriter, r *http.Request) {
 	nonce := randomToken()
 	verifier := newSSOPKCEVerifier()
 	state := service.sessions.begin(nonce, verifier, returnPath)
+	if state == "" {
+		http.Error(w, "登录请求过多，请稍后重试", http.StatusTooManyRequests)
+		return
+	}
 	authorizeURL, err := service.oidc.authorizeURL(ctx, state, nonce, verifier, service.config.redirectURL.String())
 	if err != nil {
+		service.sessions.consume(state)
 		s.redirectSSOError(w, r, returnPath, "provider")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name:     s.ssoStateCookieName(),
+		Name: s.ssoStateCookieName(), Secure: s.secureSSOCookie(r),
 		Value:    state,
 		Path:     "/",
 		HttpOnly: true,
@@ -153,7 +158,10 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 		s.redirectSSOError(w, r, "/", "state")
 		return
 	}
-	s.clearSSOCookies(w)
+	if old, err := r.Cookie(s.ssoCookieName()); err == nil {
+		service.sessions.delete(old.Value)
+	}
+	s.clearSSOCookies(w, r)
 	if query.Get("error") != "" {
 		s.redirectSSOError(w, r, pending.returnPath, "denied")
 		return
@@ -186,67 +194,60 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 		s.redirectSSOError(w, r, pending.returnPath, "provider")
 		return
 	}
-	if subject := claimsString(userinfo, "sub"); subject != "" && subject != claimsString(claims, "sub") {
-		s.redirectSSOError(w, r, pending.returnPath, "provider")
-		return
+	subject, _ := claims["sub"].(string)
+	if userinfo != nil {
+		userSubject, ok := userinfo["sub"].(string)
+		if !ok || strings.TrimSpace(userSubject) == "" || userSubject != subject {
+			s.redirectSSOError(w, r, pending.returnPath, "provider")
+			return
+		}
 	}
-	merged := mergeSSOClaims(claims, userinfo)
-	subject := claimsString(merged, "sub")
-	rawEmail := strings.TrimSpace(toSSOString(merged["email"]))
-	if rawEmail == "" {
-		rawEmail = claimsEmail(merged)
-	}
-	email := canonicalEmployeeEmail(rawEmail)
-	if subject == "" {
-		s.redirectSSOError(w, r, pending.returnPath, "provider")
-		return
-	}
-	if claimsBool(merged, "isForbidden", "IsForbidden", "is_forbidden") {
+	if employeeForbidden(claims) || employeeForbidden(userinfo) {
 		s.redirectSSOError(w, r, pending.returnPath, "forbidden")
 		return
 	}
-	if rawEmail != "" && email == "" {
-		// A malformed address cannot be checked against the allow-list.
+	email, verified := employeeEmail(claims, userinfo)
+	if len(service.config.allowedDomains) > 0 && (!verified || !service.config.emailAllowedDomain(email)) {
 		s.redirectSSOError(w, r, pending.returnPath, "domain")
 		return
 	}
-	if email != "" && !service.config.emailAllowedDomain(email) {
-		s.redirectSSOError(w, r, pending.returnPath, "domain")
-		return
-	}
-	employee, ok := service.identities.find(subject, email)
-	if !ok {
-		s.redirectSSOError(w, r, pending.returnPath, "unassigned")
+	employee, ok := service.identities.find(subject, email, verified)
+	if !ok || len(employee.Accounts) == 0 {
+		http.Error(w, "未分配工作台账号，请联系管理员", http.StatusForbidden)
 		return
 	}
 	accounts := employee.authorizedAccounts()
-	if len(accounts) == 0 {
-		s.redirectSSOError(w, r, pending.returnPath, "unassigned")
-		return
-	}
+	merged := mergeSSOClaims(claims, userinfo)
 	session := ssoSession{
 		Subject:       subject,
 		Email:         firstNonEmpty(email, canonicalEmployeeEmail(employee.Email)),
 		DisplayName:   firstNonEmpty(employee.DisplayName, claimsString(merged, "displayName", "DisplayName", "name", "Name")),
 		Title:         claimsString(merged, "title", "Title"),
 		Tag:           claimsString(merged, "tag", "Tag"),
-		IsAdmin:       employee.IsAdmin || claimsBool(merged, "isAdmin", "IsAdmin"),
-		EmailVerified: claimsBool(merged, "email_verified", "EmailVerified", "emailVerified"),
+		IsAdmin:       employee.Role == "admin",
+		EmailVerified: verified,
 		Accounts:      accounts,
 	}
 	token := service.sessions.create(session)
-	s.setSSOCookie(w, token)
+	if token == "" {
+		http.Error(w, "登录人数已达上限，请稍后重试", http.StatusServiceUnavailable)
+		return
+	}
+	s.setSSOCookie(w, r, token)
 	http.Redirect(w, r, pending.returnPath, http.StatusFound)
 }
 
 func (s *Server) ssoLogout(w http.ResponseWriter, r *http.Request) {
 	service := s.ssoService()
 	if service != nil {
+		if pending, err := r.Cookie(s.ssoStateCookieName()); err == nil {
+			service.sessions.consume(pending.Value)
+		}
 		if cookie, err := r.Cookie(s.ssoCookieName()); err == nil {
 			service.sessions.delete(cookie.Value)
 		}
 	}
-	s.clearSSOCookies(w)
+	s.clearSSOCookies(w, r)
 	reply := map[string]any{"ok": true}
 	if service != nil && service.config.enabled && service.oidc != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -272,9 +273,7 @@ func (s *Server) redirectSSOError(w http.ResponseWriter, r *http.Request, return
 	http.Redirect(w, r, parsed.String(), http.StatusFound)
 }
 
-// mergeSSOClaims overlays userinfo onto ID token claims. The ID token remains
-// authoritative for the subject; userinfo may fill in a display email and the
-// Casdoor-specific isForbidden flag.
+// mergeSSOClaims fills missing display fields after authorization.
 func mergeSSOClaims(claims, userinfo map[string]any) map[string]any {
 	merged := make(map[string]any, len(claims)+len(userinfo))
 	for key, value := range claims {
@@ -287,10 +286,6 @@ func mergeSSOClaims(claims, userinfo map[string]any) map[string]any {
 		if _, exists := merged[key]; !exists || strings.TrimSpace(toSSOString(merged[key])) == "" {
 			merged[key] = value
 		}
-	}
-	if claimsBool(claims, "isForbidden", "IsForbidden", "is_forbidden") ||
-		claimsBool(userinfo, "isForbidden", "IsForbidden", "is_forbidden") {
-		merged["isForbidden"] = true
 	}
 	return merged
 }

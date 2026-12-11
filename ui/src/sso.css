@@ -258,3 +258,11 @@
     padding: 28px 20px;
   }
 }
+
+.sso-workbench {
+  height: 100dvh;
+  overflow: auto;
+  padding: 56px clamp(16px, 4vw, 48px) 24px;
+}
+.sso-workbench > section { margin-bottom: 20px; }
+.sso-desktop { position: relative; display: flex; height: 65vh; }

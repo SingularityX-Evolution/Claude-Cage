@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -434,6 +435,36 @@ func loadMailIdentities(profile string) (map[string]string, map[string]bool, err
 	return config.Accounts, config.TestAccounts, err
 }
 
+// encoding/json normally accepts repeated object members and keeps the last
+// value. An assignment file must have just one interpretation by both readers.
+func uniqueMappingKeys(d *json.Decoder) bool {
+	token, err := d.Token()
+	if err != nil {
+		return false
+	}
+	opener, ok := token.(json.Delim)
+	if !ok {
+		return true
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		if opener == '{' {
+			key, err := d.Token()
+			name, ok := key.(string)
+			name = strings.ToLower(name)
+			if err != nil || !ok || seen[name] {
+				return false
+			}
+			seen[name] = true
+		}
+		if !uniqueMappingKeys(d) {
+			return false
+		}
+	}
+	_, err = d.Token()
+	return err == nil
+}
+
 func loadMailIdentityConfig(profile string) (mailIdentityConfig, error) {
 	config := mailIdentityConfig{Accounts: map[string]string{}, TestAccounts: map[string]bool{}}
 	data, err := os.ReadFile(filepath.Join(profile, mailIdentityFileName))
@@ -446,6 +477,9 @@ func loadMailIdentityConfig(profile string) (mailIdentityConfig, error) {
 	var file mailIdentityFile
 	if json.Unmarshal(data, &file) != nil || (file.Version != 1 && file.Version != 2) {
 		return config, errors.New("邮件身份映射已损坏，请联系管理员")
+	}
+	if file.Version == 2 && !uniqueMappingKeys(json.NewDecoder(bytes.NewReader(data))) {
+		return mailIdentityConfig{}, errors.New("员工身份映射含重复字段，请联系管理员")
 	}
 	seenMailbox := map[string]bool{}
 	for id, mailbox := range file.Accounts {
@@ -460,6 +494,9 @@ func loadMailIdentityConfig(profile string) (mailIdentityConfig, error) {
 			return mailIdentityConfig{Accounts: map[string]string{}, TestAccounts: map[string]bool{}}, errors.New("邮件身份映射的测试账号无效，请联系管理员")
 		}
 		config.TestAccounts[id] = true
+	}
+	if file.Version != 2 && len(file.Employees) > 0 {
+		return mailIdentityConfig{}, errors.New("员工身份映射需要版本 2")
 	}
 	if err := validateSSOEmployees(file.Employees, config.Accounts, seenMailbox); err != nil {
 		return mailIdentityConfig{Accounts: map[string]string{}, TestAccounts: map[string]bool{}}, err

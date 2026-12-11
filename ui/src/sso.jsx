@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { LogIn, LogOut, LoaderCircle, ShieldCheck } from "lucide-react";
 import { api } from "./api";
 import { useTranslation } from "./interface-language.mjs";
 import { employeeEmail, employeeName, loginPath, ssoErrorText } from "./sso.mjs";
 import logo from "./logo.png";
 import "./sso.css";
+
+const EmployeeWorkbench = lazy(() => import("./employee-workbench.jsx"));
 
 function ssoReturnTarget() {
   return window.location.pathname + window.location.search;
@@ -119,6 +121,16 @@ export function SSOGate({ children }) {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (!status?.authenticated) return;
+    window.addEventListener("cage-sso-required", load);
+    const timer = setTimeout(load, Math.max(0, (status.employee.expires_at + 1) * 1000 - Date.now()));
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("cage-sso-required", load);
+    };
+  }, [status, load]);
+
   const login = () => {
     setBusy(true);
     window.location.assign(loginPath(ssoReturnTarget()));
@@ -148,7 +160,7 @@ export function SSOGate({ children }) {
   return (
     <div className="sso-shell">
       <SSOEmployeeBar employee={status.employee} busy={busy} onLogout={logout} />
-      {children}
+      {status.employee.is_admin ? children : <Suspense fallback={<SSOLoading />}><EmployeeWorkbench /></Suspense>}
     </div>
   );
 }

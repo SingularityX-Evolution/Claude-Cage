@@ -16,7 +16,7 @@ import {
   Server,
   ShieldCheck,
 } from "lucide-react";
-import { api, native, nativeAvailable } from "./api";
+import { api, native, nativeAvailable, startWorkbenchNativeConsumer } from "./api";
 import { setClientContext } from "./client-context.mjs";
 import { Modal } from "./modal";
 import { applyInterfaceLanguage } from "./interface-language.mjs";
@@ -61,6 +61,7 @@ function localSummary(status) {
 }
 
 export function ClientRoot({ children }) {
+  useEffect(startWorkbenchNativeConsumer, []);
   const tr = useTranslation();
   const [languageReady, setLanguageReady] = useState(false);
   const [context, setContext] = useState(null);

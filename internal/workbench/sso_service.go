@@ -3,7 +3,6 @@ package workbench
 import (
 	"net/http"
 	"os"
-	"strings"
 )
 
 // ssoService groups the server-only SSO state. It is created lazily from the
@@ -18,9 +17,9 @@ type ssoService struct {
 	sessions    *ssoStore
 }
 
-func newSSOService(profile string, lookup func(string) (string, bool)) *ssoService {
+func (s *Server) newSSOService() *ssoService {
 	service := &ssoService{sessions: newSSOStore()}
-	config, err := loadSSOConfig(lookup)
+	config, err := loadSSOConfig(s.lookupEnv)
 	service.config = config
 	if err != nil {
 		service.configErr = err.Error()
@@ -30,12 +29,12 @@ func newSSOService(profile string, lookup func(string) (string, bool)) *ssoServi
 		return service
 	}
 	service.oidc = newSSOOIDC(config)
-	identities, err := loadSSOIdentityStore(profile)
+	mapping, err := s.mailIdentitySnapshot()
 	if err != nil {
 		service.identityErr = err.Error()
 		return service
 	}
-	service.identities = identities
+	service.identities = newSSOIdentityStore(mapping.Employees)
 	return service
 }
 
@@ -55,15 +54,9 @@ func (s *Server) ssoService() *ssoService {
 	s.ssoMu.Lock()
 	defer s.ssoMu.Unlock()
 	if s.ssoCtl == nil {
-		s.ssoCtl = newSSOService(s.profile, s.lookupEnv)
+		s.ssoCtl = s.newSSOService()
 	}
 	return s.ssoCtl
-}
-
-// ssoReady reports whether SSO is enabled with a complete, valid configuration.
-func (s *Server) ssoReady() bool {
-	service := s.ssoService()
-	return service != nil && service.config.enabled && service.configErr == "" && service.identityErr == "" && service.oidc != nil
 }
 
 // ssoEmployeeSession returns the authenticated employee for r, if any.
@@ -79,95 +72,38 @@ func (s *Server) ssoEmployeeSession(r *http.Request) (ssoSession, bool) {
 	return service.sessions.get(cookie.Value)
 }
 
-// ssoProtect wraps a protected workbench API. Without SSO it is a no-op, which
-// keeps every existing local-workbench test and deployment backward compatible.
-func (s *Server) ssoProtect(next http.HandlerFunc) http.HandlerFunc {
+func (s *Server) ssoAlias(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		service := s.ssoService()
-		if service == nil || !service.config.enabled {
-			next(w, r)
-			return
-		}
-		if service.configErr != "" || service.identityErr != "" {
-			http.Error(w, "单点登录尚未正确配置，请联系管理员", http.StatusServiceUnavailable)
-			return
-		}
-		if _, ok := s.ssoEmployeeSession(r); !ok {
-			http.Error(w, "请先使用飞书登录", http.StatusUnauthorized)
+		if !s.ssoService().config.enabled {
+			http.NotFound(w, r)
 			return
 		}
 		next(w, r)
 	}
 }
 
-// ssoScopedAccount protects an account-scoped mail route: an unauthenticated
-// request is 401 and a cross-employee account ID is 403.
-func (s *Server) ssoScopedAccount(next http.HandlerFunc) http.HandlerFunc {
-	return s.ssoProtect(func(w http.ResponseWriter, r *http.Request) {
-		service := s.ssoService()
-		if service == nil || !service.config.enabled {
-			next(w, r)
-			return
-		}
-		session, ok := s.ssoEmployeeSession(r)
-		if !ok {
-			http.Error(w, "请先使用飞书登录", http.StatusUnauthorized)
-			return
-		}
-		accountID := r.PathValue("id")
-		if accountID != "" && !session.authorized(accountID) {
-			http.Error(w, "无权访问该账号", http.StatusForbidden)
+// Mail remains scoped to the employee's assignment even for an operator.
+func ssoMailAccount(r *http.Request, id string) bool {
+	employee, authenticated := r.Context().Value(ssoEmployeeKey{}).(ssoSession)
+	return !authenticated || employee.authorized(id)
+}
+
+func ssoScopedAccount(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !ssoMailAccount(r, r.PathValue("id")) {
+			employeeDenied(w)
 			return
 		}
 		next(w, r)
-	})
-}
-
-// ssoAuthorizeAccount writes the appropriate 401/403 response and returns
-// false when the current employee may not touch accountID. Without SSO it
-// always allows the request.
-func (s *Server) ssoAuthorizeAccount(w http.ResponseWriter, r *http.Request, accountID string) bool {
-	service := s.ssoService()
-	if service == nil || !service.config.enabled {
-		return true
 	}
-	session, ok := s.ssoEmployeeSession(r)
-	if !ok {
-		http.Error(w, "请先使用飞书登录", http.StatusUnauthorized)
-		return false
-	}
-	if !session.authorized(accountID) {
-		http.Error(w, "无权访问该账号", http.StatusForbidden)
-		return false
-	}
-	return true
-}
-
-// ssoVisibleAccount reports whether an account may be listed for this request.
-func (s *Server) ssoVisibleAccount(r *http.Request, accountID string) bool {
-	service := s.ssoService()
-	if service == nil || !service.config.enabled {
-		return true
-	}
-	session, ok := s.ssoEmployeeSession(r)
-	if !ok {
-		return false
-	}
-	return session.authorized(accountID)
 }
 
 // filterClaudePanelForEmployee removes managed accounts outside the signed-in
 // employee's mapping. The detected default account is hidden too when it is
 // not one of the employee's own accounts.
 func (s *Server) filterClaudePanelForEmployee(r *http.Request, view *claudePanel) {
-	service := s.ssoService()
-	if service == nil || !service.config.enabled {
-		return
-	}
-	session, ok := s.ssoEmployeeSession(r)
-	if !ok {
-		view.Accounts = nil
-		view.Detected = nil
+	session, scoped := scopedEmployee(r.Context())
+	if !scoped {
 		return
 	}
 	visible := make([]claudePanelAccount, 0, len(view.Accounts))
@@ -183,7 +119,9 @@ func (s *Server) filterClaudePanelForEmployee(r *http.Request, view *claudePanel
 	if view.Detected != nil {
 		allowed := false
 		for _, account := range visible {
-			if account.Email != "" && strings.EqualFold(account.Email, view.Detected.Email) {
+			identity := claudeIdentityHash(account.Email, account.Organization)
+			if account.Email != "" && account.Source == "managed" && identity == view.Detected.Identity &&
+				identity == claudeIdentityHash(view.Detected.Email, view.Detected.Organization) {
 				allowed = true
 				break
 			}
@@ -198,31 +136,18 @@ func (s *Server) filterClaudePanelForEmployee(r *http.Request, view *claudePanel
 // change accounts assigned to them. Global scheduling and default-account
 // changes stay with administrators; without SSO the check allows everything.
 func (s *Server) ssoAllowAccountMutation(w http.ResponseWriter, r *http.Request, input claudeAccountInput) bool {
-	service := s.ssoService()
-	if service == nil || !service.config.enabled {
+	session, scoped := scopedEmployee(r.Context())
+	if !scoped {
 		return true
 	}
-	session, ok := s.ssoEmployeeSession(r)
-	if !ok {
-		http.Error(w, "请先使用飞书登录", http.StatusUnauthorized)
-		return false
-	}
-	if input.ID != "" && !session.authorized(input.ID) {
-		http.Error(w, "无权操作该账号", http.StatusForbidden)
-		return false
-	}
-	for _, id := range input.Order {
-		if id != "" && !session.authorized(id) {
-			http.Error(w, "无权调整账号顺序", http.StatusForbidden)
-			return false
-		}
-	}
 	switch input.Action {
-	case "scheduling", "refresh_default", "join":
-		if !session.IsAdmin {
-			http.Error(w, "该操作需要管理员权限", http.StatusForbidden)
-			return false
+	case "usage_panel":
+		return true
+	case "refresh":
+		if session.authorized(input.ID) {
+			return true
 		}
 	}
-	return true
+	employeeDenied(w)
+	return false
 }

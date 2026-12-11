@@ -183,7 +183,7 @@ func (f *fakeSSOIdP) token(w http.ResponseWriter, r *http.Request) {
 	claims := map[string]any{
 		"iss": f.url(), "aud": f.clientID, "sub": "subject-alice",
 		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
-		"nonce": entry.nonce,
+		"nonce": entry.nonce, "email_verified": true,
 		"email": "alice@singularity-x.ai", "displayName": "Alice Chen",
 		"title": "Engineer", "signupApplication": "cage",
 	}

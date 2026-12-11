@@ -12,10 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +24,7 @@ import (
 const (
 	ssoDiscoveryTTL = time.Hour
 	ssoJWKSTTL      = 15 * time.Minute
+	ssoJWKSMaxAge   = time.Hour
 	ssoJWKSMinRetry = 5 * time.Second
 	ssoHTTPTimeout  = 10 * time.Second
 	ssoBodyLimit    = 1 << 20
@@ -79,6 +80,8 @@ type ssoOIDC struct {
 	mu         sync.Mutex
 	discovery  ssoDiscovery
 	discovered time.Time
+	refreshing chan struct{}
+	retryAfter time.Time
 	jwks       map[string]*rsa.PublicKey
 	jwksAt     time.Time
 }
@@ -86,7 +89,7 @@ type ssoOIDC struct {
 func newSSOOIDC(config ssoConfig) *ssoOIDC {
 	return &ssoOIDC{
 		config: config,
-		client: &http.Client{Timeout: ssoHTTPTimeout},
+		client: &http.Client{Timeout: ssoHTTPTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		now:    time.Now,
 	}
 }
@@ -126,13 +129,12 @@ func (o *ssoOIDC) metadata(ctx context.Context) (ssoDiscovery, error) {
 	}
 	o.mu.Lock()
 	o.discovery, o.discovered = discovery, o.clock()
-	o.jwksAt = time.Time{}
 	o.mu.Unlock()
 	return discovery, nil
 }
 
 func (o *ssoOIDC) validateDiscovery(d ssoDiscovery) error {
-	if strings.TrimRight(d.Issuer, "/") != strings.TrimRight(o.config.issuer, "/") {
+	if d.Issuer != o.config.issuer {
 		return fmt.Errorf("%w：issuer 不匹配", errSSODiscovery)
 	}
 	for _, endpoint := range []string{d.AuthorizationEndpoint, d.TokenEndpoint, d.JWKSURI} {
@@ -245,7 +247,9 @@ func (o *ssoOIDC) userinfo(ctx context.Context, accessToken string) (map[string]
 		return nil, errSSOIDToken
 	}
 	var claims map[string]any
-	if json.Unmarshal(body, &claims) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if decoder.Decode(&claims) != nil || claims == nil || decoder.Decode(new(any)) != io.EOF {
 		return nil, errSSOIDToken
 	}
 	return claims, nil
@@ -275,7 +279,7 @@ func (o *ssoOIDC) verifyIDToken(ctx context.Context, raw, nonce string) (map[str
 		Alg string `json:"alg"`
 		Kid string `json:"kid"`
 	}
-	if json.Unmarshal(headerBytes, &header) != nil || header.Alg != "RS256" {
+	if json.Unmarshal(headerBytes, &header) != nil || header.Alg != "RS256" || strings.TrimSpace(header.Kid) == "" {
 		return nil, errSSOIDToken
 	}
 	key, err := o.verificationKey(ctx, header.Kid)
@@ -289,7 +293,7 @@ func (o *ssoOIDC) verifyIDToken(ctx context.Context, raw, nonce string) (map[str
 	decoder := json.NewDecoder(bytes.NewReader(claimsBytes))
 	decoder.UseNumber()
 	var claims map[string]any
-	if decoder.Decode(&claims) != nil {
+	if decoder.Decode(&claims) != nil || decoder.Decode(new(any)) != io.EOF {
 		return nil, errSSOIDToken
 	}
 	if err := o.validateClaims(claims, nonce); err != nil {
@@ -300,13 +304,14 @@ func (o *ssoOIDC) verifyIDToken(ctx context.Context, raw, nonce string) (map[str
 
 func (o *ssoOIDC) validateClaims(claims map[string]any, nonce string) error {
 	issuer, _ := claims["iss"].(string)
-	if strings.TrimRight(issuer, "/") != strings.TrimRight(o.config.issuer, "/") {
+	if issuer != o.config.issuer {
 		return fmt.Errorf("%w：issuer 不匹配", errSSOIDToken)
 	}
 	if !ssoAudienceContains(claims["aud"], o.config.clientID) {
 		return fmt.Errorf("%w：audience 不匹配", errSSOIDToken)
 	}
-	if azp, ok := claims["azp"].(string); ok && azp != "" && azp != o.config.clientID {
+	audiences, _ := claims["aud"].([]any)
+	if azp, present := claims["azp"]; (len(audiences) > 1 || present) && azp != o.config.clientID {
 		return fmt.Errorf("%w：authorized party 不匹配", errSSOIDToken)
 	}
 	now := o.clock()
@@ -318,14 +323,16 @@ func (o *ssoOIDC) validateClaims(claims map[string]any, nonce string) error {
 	if !ok || iat.After(now.Add(ssoClockSkew)) {
 		return fmt.Errorf("%w：签发时间无效", errSSOIDToken)
 	}
-	if nbf, ok := ssoClaimTime(claims["nbf"]); ok && now.Add(ssoClockSkew).Before(nbf) {
-		return fmt.Errorf("%w：尚未生效", errSSOIDToken)
+	if raw, present := claims["nbf"]; present {
+		if nbf, ok := ssoClaimTime(raw); !ok || now.Add(ssoClockSkew).Before(nbf) {
+			return fmt.Errorf("%w：尚未生效", errSSOIDToken)
+		}
 	}
 	gotNonce, _ := claims["nonce"].(string)
 	if nonce == "" || subtle.ConstantTimeCompare([]byte(gotNonce), []byte(nonce)) != 1 {
 		return fmt.Errorf("%w：nonce 不匹配", errSSOIDToken)
 	}
-	if subject, _ := claims["sub"].(string); subject == "" {
+	if subject, _ := claims["sub"].(string); strings.TrimSpace(subject) == "" {
 		return fmt.Errorf("%w：缺少 subject", errSSOIDToken)
 	}
 	return nil
@@ -336,11 +343,15 @@ func ssoAudienceContains(audience any, clientID string) bool {
 	case string:
 		return value == clientID
 	case []any:
+		found := false
 		for _, item := range value {
-			if text, ok := item.(string); ok && text == clientID {
-				return true
+			text, ok := item.(string)
+			if !ok || text == "" {
+				return false
 			}
+			found = found || text == clientID
 		}
+		return found
 	}
 	return false
 }
@@ -354,63 +365,96 @@ func ssoClaimTime(value any) (time.Time, bool) {
 		}
 		return time.Unix(seconds, 0), true
 	case float64:
-		if typed <= 0 {
+		if typed <= 0 || typed >= math.MaxInt64 || typed != math.Trunc(typed) {
 			return time.Time{}, false
 		}
 		return time.Unix(int64(typed), 0), true
-	case string:
-		seconds, err := strconv.ParseInt(typed, 10, 64)
-		if err != nil || seconds <= 0 {
-			return time.Time{}, false
-		}
-		return time.Unix(seconds, 0), true
 	default:
 		return time.Time{}, false
 	}
 }
 
 func (o *ssoOIDC) verificationKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
-	o.mu.Lock()
-	key := o.jwks[kid]
-	lastFetch := o.jwksAt
-	o.mu.Unlock()
-	if key != nil && o.clock().Sub(lastFetch) < ssoJWKSTTL {
-		return key, nil
-	}
-	if key != nil && o.clock().Sub(lastFetch) < ssoJWKSMinRetry {
-		return key, nil
-	}
-	if err := o.refreshJWKS(ctx); err != nil {
-		if key != nil {
-			return key, nil
-		}
-		return nil, err
-	}
-	o.mu.Lock()
-	key = o.jwks[kid]
-	o.mu.Unlock()
-	if key == nil {
+	if strings.TrimSpace(kid) == "" {
 		return nil, errSSOIDToken
 	}
-	return key, nil
+	for {
+		o.mu.Lock()
+		now := o.clock()
+		key := o.jwks[kid]
+		age := now.Sub(o.jwksAt)
+		if key != nil && age < ssoJWKSTTL {
+			o.mu.Unlock()
+			return key, nil
+		}
+		if done := o.refreshing; done != nil {
+			o.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-done:
+				continue
+			}
+		}
+		if now.Before(o.retryAfter) {
+			o.mu.Unlock()
+			if key != nil && age < ssoJWKSMaxAge {
+				return key, nil
+			}
+			return nil, errSSOIDToken
+		}
+		o.refreshing = make(chan struct{})
+		o.mu.Unlock()
+		keys, err := o.fetchJWKS(ctx)
+		o.mu.Lock()
+		now = o.clock()
+		if err == nil {
+			o.jwks, o.jwksAt = keys, now
+		} else if errors.Is(err, errSSOIDToken) {
+			// A published but invalid key set cannot authorize even a cached key.
+			o.jwks = nil
+		}
+		key = o.jwks[kid]
+		if err != nil || key == nil {
+			o.retryAfter = now.Add(ssoJWKSMinRetry)
+		}
+		if now.Sub(o.jwksAt) >= ssoJWKSMaxAge {
+			key = nil
+		}
+		close(o.refreshing)
+		o.refreshing = nil
+		o.mu.Unlock()
+		if key == nil {
+			return nil, errSSOIDToken
+		}
+		return key, nil
+	}
 }
 
-func (o *ssoOIDC) refreshJWKS(ctx context.Context) error {
+func (o *ssoOIDC) fetchJWKS(ctx context.Context) (map[string]*rsa.PublicKey, error) {
 	discovery, err := o.metadata(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	document, err := o.fetchJSON(ctx, discovery.JWKSURI)
 	if err != nil {
-		return errSSOIDToken
+		return nil, err
 	}
 	var set ssoJWKS
 	if json.Unmarshal(document, &set) != nil {
-		return errSSOIDToken
+		return nil, errSSOIDToken
 	}
 	keys := map[string]*rsa.PublicKey{}
+	seen := map[string]bool{}
 	for _, jwk := range set.Keys {
-		if jwk.Kty != "RSA" || (jwk.Alg != "" && jwk.Alg != "RS256") {
+		if strings.TrimSpace(jwk.Kid) == "" {
+			continue
+		}
+		if seen[jwk.Kid] {
+			return nil, errSSOIDToken
+		}
+		seen[jwk.Kid] = true
+		if (jwk.Use != "" && jwk.Use != "sig") || jwk.Kty != "RSA" || (jwk.Alg != "" && jwk.Alg != "RS256") {
 			continue
 		}
 		key, err := parseSSORSAKey(jwk)
@@ -420,12 +464,9 @@ func (o *ssoOIDC) refreshJWKS(ctx context.Context) error {
 		keys[jwk.Kid] = key
 	}
 	if len(keys) == 0 {
-		return errSSOIDToken
+		return nil, errSSOIDToken
 	}
-	o.mu.Lock()
-	o.jwks, o.jwksAt = keys, o.clock()
-	o.mu.Unlock()
-	return nil
+	return keys, nil
 }
 
 func parseSSORSAKey(jwk ssoJWK) (*rsa.PublicKey, error) {

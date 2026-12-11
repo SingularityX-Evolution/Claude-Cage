@@ -163,6 +163,7 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 	s.mu.Lock()
 	ready, update := s.ready, s.guestUpdateRequired
 	s.mu.Unlock()
+	employee, scoped := scopedEmployee(ctx)
 	view := claudePanel{DetectionStatus: "offline"}
 	if unavailable := s.usageAvailability(); unavailable != nil {
 		view.UsageUnavailableReason = unavailable.Error()
@@ -171,7 +172,7 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 	if update {
 		view.DetectionStatus = "update_required"
 		view.DetectionError = "请同步环境组件后再检测普通终端的登录"
-	} else if ready {
+	} else if ready && !scoped {
 		var err error
 		reading, _, err = s.inspectClaudeDefault(ctx, false)
 		if err != nil {
@@ -189,6 +190,9 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 	if err != nil {
 		return view, list, err
 	}
+	if scoped {
+		list = employee.accountList(list)
+	}
 	var notices map[string][]claudeAccountNotice
 	if ready && !update {
 		notices = s.claudeAccountNotices(ctx, list.Accounts)
@@ -201,6 +205,9 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 	list, err = s.loadClaudeAccounts()
 	if err != nil {
 		return view, list, err
+	}
+	if scoped {
+		list = employee.accountList(list)
 	}
 	view.Accounts, view.LoginNotice = make([]claudePanelAccount, len(list.Accounts)), m.loginNotice
 	view.Scheduling = list.Scheduling

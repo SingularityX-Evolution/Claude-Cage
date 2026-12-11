@@ -200,6 +200,10 @@ func (s *Server) routeRemotePluginView(w http.ResponseWriter, r *http.Request) b
 		}
 	}
 
+	if s.ssoService().config.enabled {
+		employeeDenied(w)
+		return true
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.NotFound(w, r)
 		return true

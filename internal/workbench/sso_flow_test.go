@@ -313,8 +313,8 @@ func TestSSOConfigDefaultsOffAndValidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.issuer != ssoDefaultIssuer || !config.emailAllowedDomain("a@team.singularity-x.ai") || config.emailAllowedDomain("a@evil.example") {
-		t.Fatalf("config: %+v", config)
+	if config.issuer != ssoDefaultIssuer || config.emailAllowedDomain("a@team.singularity-x.ai") || !config.emailAllowedDomain("a@singularity-x.ai") || config.emailAllowedDomain("a@evil.example") {
+		t.Fatal("issuer or allowed domain mismatch")
 	}
 	if len(config.scopes) != 3 || config.scopes[0] != "openid" {
 		t.Fatalf("scopes: %+v", config.scopes)
@@ -360,7 +360,7 @@ func TestSSOLoginSessionAndLogout(t *testing.T) {
 	body, _ := json.Marshal(view)
 	for _, secret := range []string{"fake-access-token", "code-", h.idp.key.D.String()} {
 		if strings.Contains(string(body), secret) {
-			t.Fatalf("status leaked %q", secret)
+			t.Fatal("status included a confidential field")
 		}
 	}
 	// Logout removes the server-side session and clears the cookie.
@@ -378,7 +378,7 @@ func TestSSOLoginSessionAndLogout(t *testing.T) {
 		}
 	}
 	if !cleared {
-		t.Fatalf("logout did not clear cookie: %v", response.Header.Values("Set-Cookie"))
+		t.Fatal("logout did not expire the session cookie")
 	}
 }
 
@@ -421,12 +421,18 @@ func TestSSORejectsForbiddenDomainUnmappedAndBadClaims(t *testing.T) {
 				userinfo = map[string]any{"sub": testCase.sub, "email": testCase.email, "displayName": "Test"}
 			}
 			h.idp.setUserinfo(userinfo)
-			location, _, err := h.callbackLocation()
+			location, response, err := h.callbackLocation()
 			if err != nil {
 				t.Fatal(err)
 			}
+			if testCase.code == "unassigned" {
+				if response.StatusCode != 403 || h.server.ssoService().sessions.count() != 0 {
+					t.Fatal("unmapped employee admitted")
+				}
+				return
+			}
 			if !strings.Contains(location, "sso_error="+testCase.code) {
-				t.Fatalf("expected sso_error=%s, got %q", testCase.code, location)
+				t.Fatalf("wrong redirect for %s", testCase.code)
 			}
 		})
 	}
@@ -450,7 +456,7 @@ func TestSSORejectsMismatchedAndReplayedState(t *testing.T) {
 	// No state cookie at all.
 	response := h.request(http.MethodGet, "/api/sso/callback?code=x&state=guess", "", "")
 	if response.Code != http.StatusFound || !strings.Contains(response.Header.Get("Location"), "sso_error=state") {
-		t.Fatalf("missing state cookie: %d %s", response.Code, response.Header.Get("Location"))
+		t.Fatalf("state binding missing, HTTP %d", response.Code)
 	}
 	// A valid flow followed by replaying the same callback URL.
 	loginURL := h.server.origin + "/api/sso/login?return=/workspace"
@@ -475,7 +481,7 @@ func TestSSORejectsMismatchedAndReplayedState(t *testing.T) {
 	}
 	firstResponse.Body.Close()
 	if firstResponse.Header.Get("Location") != "/workspace" {
-		t.Fatalf("first callback: %q", firstResponse.Header.Get("Location"))
+		t.Fatal("first callback destination mismatch")
 	}
 	replay, _ := http.NewRequest(http.MethodGet, callbackURL, nil)
 	replayResponse, err := client.Do(replay)
@@ -484,7 +490,7 @@ func TestSSORejectsMismatchedAndReplayedState(t *testing.T) {
 	}
 	replayResponse.Body.Close()
 	if location := replayResponse.Header.Get("Location"); !strings.Contains(location, "sso_error=state") {
-		t.Fatalf("replayed state accepted: %q", location)
+		t.Fatal("replayed state accepted")
 	}
 }
 
@@ -616,7 +622,7 @@ func TestSSOTestEntryIsIsolatedUnderSSO(t *testing.T) {
 
 func TestSSOTestEntryDefaultsOff(t *testing.T) {
 	profile := t.TempDir()
-	controller := newMailController(profile, func(string) (string, bool) { return "", false })
+	controller := (&Server{profile: profile, envLookup: mapEnv(nil)}).newMailController()
 	if controller.testEntry {
 		t.Fatal("test entry enabled without CAGE_MAIL_TEST_ENTRY")
 	}
@@ -652,14 +658,8 @@ func TestSSOClaimNamesAcceptCasdoorPascalCase(t *testing.T) {
 	if got := claimsString(claims, "sub"); got != "s-1" {
 		t.Fatalf("sub: %q", got)
 	}
-	if !claimsBool(claims, "email_verified", "EmailVerified") {
-		t.Fatal("EmailVerified not recognized")
-	}
-	if claimsBool(claims, "isForbidden", "IsForbidden") {
-		t.Fatal("IsForbidden=false read as true")
-	}
-	if got := claimsEmail(claims); got != "Alice@Singularity-X.ai" {
-		t.Fatalf("email: %q", got)
+	if email, verified := employeeEmail(claims, nil); email != "alice@singularity-x.ai" || !verified || employeeForbidden(claims) {
+		t.Fatal("Casdoor identity claim names rejected")
 	}
 
 	// Integration: an IdP that exposes only PascalCase custom fields still logs

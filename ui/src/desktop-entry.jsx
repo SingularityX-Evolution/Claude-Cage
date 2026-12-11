@@ -2,6 +2,7 @@ import React, { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { installDiagnostics } from "./diagnostics.mjs";
 import { DiagnosticBoundary } from "./diagnostics.jsx";
+import { SSOGate } from "./sso.jsx";
 import { ClientRoot } from "./remote-hosts";
 import { native } from "./api";
 import "./style.css";
@@ -24,13 +25,13 @@ window.cageNativeAction = (command) => {
 createRoot(document.getElementById("root")).render(
   <DiagnosticBoundary>
     <IconHints />
-    <ClientRoot>
+    <SSOGate><ClientRoot>
       <Suspense
         fallback={<WorkbenchLoading />}
       >
         <Workbench />
       </Suspense>
-    </ClientRoot>
+    </ClientRoot></SSOGate>
   </DiagnosticBoundary>,
 );
 

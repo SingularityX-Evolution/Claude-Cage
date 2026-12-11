@@ -1,8 +1,7 @@
 # Casdoor 飞书单点登录与服务端员工隔离
 
 本文件记录 Claude Cage 接入 `sso.singularity-x.ai`（Casdoor + 飞书）OIDC 登录的设计、配置、
-安全边界和验证结果。所有示例值均为伪造值；仓库中不包含真实 `client_id`、`client_secret`、
-Token 或员工隐私数据。
+安全边界和验证结果。试点记录包含公开的应用标识 `client_id`。员工映射示例使用虚构身份。客户端密钥、令牌和实际员工映射保存在服务端。
 
 ## 架构
 
@@ -14,11 +13,11 @@ Token 或员工隐私数据。
   SameSite=Lax 绑定 Cookie）、`nonce`、ID Token 的 RS256 签名、`iss`、`aud`、`exp`、`iat`
   和 `nbf`，再调用 `userinfo` 取员工身份。
 - **Discovery / JWKS 缓存与轮换**：discovery 缓存 1 小时，JWKS 缓存 15 分钟；遇到未知 `kid`
-  会立即刷新一次 JWKS，支持 IdP 轮换签名密钥而无需重启。
+  会合并并发刷新。未命中或刷新失败后等待 5 秒重试，网络故障时缓存公钥最多使用 1 小时。
 - **服务端员工会话**：登录成功后签发随机 HttpOnly、SameSite=Lax 的会话 Cookie，服务端内存保存
   员工 `sub`、规范邮箱、显示名、`isForbidden` 判定和获授权账号/邮箱映射；默认 8 小时过期。
-  登出删除服务端会话并清除Cookie。
-- **服务端强制授权**：启用 SSO 后，邮件与 Claude 账号相关 API 全部经过员工会话校验：
+  登出或到期会终止该会话打开的连接。HTTPS 回调和 TLS 请求使用 Secure Cookie。
+- **服务端强制授权**：启用 SSO 后，工作台先校验员工会话，再分派 HTTP 和 WebSocket 请求。公开入口仅包含登录页面、静态资源和四个 SSO 端点。
   - 未登录访问受保护 API → `401`；
   - 跨员工访问他人账号 ID、任务、邮件原件、开链或同步 → `403`；
   - `GET /api/mail` 与 `GET /api/claude-accounts` 只返回本人获授权账号；
@@ -28,7 +27,7 @@ Token 或员工隐私数据。
 - **测试入口收敛**：`CAGE_MAIL_TEST_ENTRY` 默认关闭。启用 SSO 时，隔离测试入口仍要求员工会话，
   且只能对服务端映射给自己的测试账号发起；收件人永远来自服务端映射，请求里的 `recipient`
   会被严格 JSON 校验拒绝。
-- **向后兼容**：未启用 SSO 时 `ssoProtect` 直接放行，原有本地工作台、launch ticket、
+- **向后兼容**：未启用 SSO 时使用原有的本机会话验证流程，原有本地工作台、launch ticket、
   `/api/session` Cookie、`mail-identities.json` v1 和全部既有基线行为保持不变。
 
 ## 服务端配置
@@ -48,7 +47,7 @@ Casdoor 侧需要（真实联调前由定海确认）：
 1. `organization`、`application` 名称；
 2. 该 application 的 `client_id`（以及是否有 `client_secret`）；
 3. 把精确的 `CAGE_SSO_REDIRECT_URL` 注册为回调地址；
-4. 员工邮箱字段约定（`email` / `preferred_username` / 其他）和 `isForbidden` 的返回位置；
+4. 员工邮箱字段 `email` 和验证字段 `email_verified` 的位置，以及 `isForbidden` 的返回位置；
 5. 是否已开启 `openid`、`profile`、`email` scope。
 
 ## 员工身份映射（`mail-identities.json`）
@@ -78,7 +77,10 @@ Casdoor 侧需要（真实联调前由定海确认）：
 }
 ```
 
-- `subject` 与 `email` 至少提供一个；两者都匹配时 `subject` 优先。
+- `sub`（也支持旧字段 `subject`）按原字符串精确匹配。仅填写邮箱的条目要求 IdP 在同一份身份声明中提供经过验证的邮箱。启用域名限制时，所有员工均须提供经过验证的裸邮箱地址，允许列表中的域名精确匹配。
+- 普通员工只能查看分配给自己的账号、邮件和独立桌面。机器桌面、通用终端、项目、全局设置和设备控制需要在本地员工条目中显式配置 `"role": "admin"`。Casdoor 管理员身份不会授予此权限。
+- 具有交互式 VM shell 的 Claude 终端同样属于管理员。固定登录命令的 PTY 按托管账号授权。SSO 员工直接连接工作负载监听器，网关不会使用共享的远程凭据代理员工会话。
+- 每个受管账号仅允许一个员工拥有。工作负载沿用本地账户锁定策略，启动后由操作员解锁。修改映射后重启工作台，邮件服务和 SSO 在同一份完整校验通过的映射上运行。
 - 每个员工可映射一个或多个受管 Claude 账号，每个账号必须带服务端分配邮箱。
 - 员工邮箱在所有员工之间唯一，分配邮箱在全局唯一；员工条目与旧 `accounts` 冲突时会拒绝加载。
 - 该文件由管理员维护，没有任何 HTTP 路由可以写入。

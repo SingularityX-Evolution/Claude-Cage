@@ -286,6 +286,12 @@ func (s *Server) routeRemote(w http.ResponseWriter, r *http.Request) bool {
 	} else {
 		session, err = s.remote.manager.Acquire(requestConnection(r))
 	}
+	// A gateway transport owns a shared workload credential, not a
+	// per-browser employee identity. SSO business requests must stay local.
+	if s.ssoService().config.enabled {
+		employeeDenied(w)
+		return true
+	}
 	// The local transport authenticates to its controller on behalf of the
 	// gateway. Check the requesting window before forwarding that credential.
 	if !remote && strings.HasPrefix(r.URL.Path, "/api/host-tools/approvals/") && r.URL.Path != "/api/host-tools/approvals/channel" && !s.approvalFromWindow(r) {

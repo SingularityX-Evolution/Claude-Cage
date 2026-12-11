@@ -291,6 +291,9 @@ func (s *Server) purgeSession(ctx context.Context, id string) error {
 
 func (s *Server) terminalSessionMetadata(w http.ResponseWriter, r *http.Request) {
 	terminal := s.terminals.get(r.PathValue("id"))
+	if !allowTerminal(w, r, terminal) {
+		return
+	}
 	if terminal == nil {
 		http.NotFound(w, r)
 		return

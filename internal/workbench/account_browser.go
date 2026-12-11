@@ -27,7 +27,8 @@ func (s *Server) newAccountBrowser(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
-	if input.AccountID != "" && !s.ssoAuthorizeAccount(w, r, input.AccountID) {
+	if employee, scoped := scopedEmployee(r.Context()); scoped && !employee.authorized(input.AccountID) {
+		employeeDenied(w)
 		return
 	}
 	if !s.accountDesktopsSupported() {

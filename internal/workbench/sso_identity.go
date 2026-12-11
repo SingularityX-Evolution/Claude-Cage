@@ -1,8 +1,8 @@
 package workbench
 
 import (
+	"encoding/json"
 	"errors"
-	"net/mail"
 	"strings"
 	"unicode"
 )
@@ -20,10 +20,19 @@ type ssoEmployeeAccount struct {
 // least one must be present and matching is exact on the server side.
 type ssoEmployeeIdentity struct {
 	Subject     string               `json:"subject,omitempty"`
+	Sub         string               `json:"sub,omitempty"`
 	Email       string               `json:"email,omitempty"`
 	DisplayName string               `json:"display_name,omitempty"`
-	IsAdmin     bool                 `json:"is_admin,omitempty"`
+	Role        string               `json:"role,omitempty"`
 	Accounts    []ssoEmployeeAccount `json:"accounts"`
+}
+
+// subject is the legacy v2 spelling. Preserve the opaque OIDC identifier exactly.
+func (e ssoEmployeeIdentity) pinnedSubject() string {
+	if e.Sub != "" {
+		return e.Sub
+	}
+	return e.Subject
 }
 
 func (e ssoEmployeeIdentity) lookupEmail() string {
@@ -45,7 +54,7 @@ type ssoIdentityStore struct {
 	byEmail   map[string]ssoEmployeeIdentity
 }
 
-func (s *ssoIdentityStore) find(subject, email string) (ssoEmployeeIdentity, bool) {
+func (s *ssoIdentityStore) find(subject, email string, verified bool) (ssoEmployeeIdentity, bool) {
 	if s == nil {
 		return ssoEmployeeIdentity{}, false
 	}
@@ -54,8 +63,8 @@ func (s *ssoIdentityStore) find(subject, email string) (ssoEmployeeIdentity, boo
 			return employee, true
 		}
 	}
-	email = strings.ToLower(strings.TrimSpace(email))
-	if email != "" {
+	email = canonicalEmployeeEmail(email)
+	if verified && email != "" {
 		if employee, ok := s.byEmail[email]; ok {
 			return employee, true
 		}
@@ -63,21 +72,19 @@ func (s *ssoIdentityStore) find(subject, email string) (ssoEmployeeIdentity, boo
 	return ssoEmployeeIdentity{}, false
 }
 
-func loadSSOIdentityStore(profile string) (*ssoIdentityStore, error) {
-	config, err := loadMailIdentityConfig(profile)
-	if err != nil {
-		return nil, err
-	}
-	return newSSOIdentityStore(config.Employees), nil
+// Both the mail worker and the SSO gate use this same immutable, fully
+// validated file snapshot, even if the file is replaced while starting.
+func (s *Server) mailIdentitySnapshot() (mailIdentityConfig, error) {
+	s.mailIdentityOnce.Do(func() { s.mailMapping, s.mailMappingErr = loadMailIdentityConfig(s.profile) })
+	return s.mailMapping, s.mailMappingErr
 }
 
 func newSSOIdentityStore(employees []ssoEmployeeIdentity) *ssoIdentityStore {
 	store := &ssoIdentityStore{bySubject: map[string]ssoEmployeeIdentity{}, byEmail: map[string]ssoEmployeeIdentity{}}
 	for _, employee := range employees {
-		if employee.Subject != "" {
-			store.bySubject[employee.Subject] = employee
-		}
-		if email := employee.lookupEmail(); email != "" {
+		if subject := employee.pinnedSubject(); subject != "" {
+			store.bySubject[subject] = employee
+		} else if email := employee.lookupEmail(); email != "" {
 			store.byEmail[email] = employee
 		}
 	}
@@ -91,8 +98,12 @@ func newSSOIdentityStore(employees []ssoEmployeeIdentity) *ssoIdentityStore {
 func validateSSOEmployees(employees []ssoEmployeeIdentity, accounts map[string]string, seenMailbox map[string]bool) error {
 	seenSubject := map[string]bool{}
 	seenEmail := map[string]bool{}
+	seenAccount := map[string]bool{}
 	for _, employee := range employees {
-		subject := strings.TrimSpace(employee.Subject)
+		subject := employee.pinnedSubject()
+		if (employee.Subject != "" && employee.Sub != "" && employee.Subject != employee.Sub) || (subject != "" && strings.TrimSpace(subject) == "") {
+			return errors.New("员工身份映射无效，请联系管理员")
+		}
 		email := employee.lookupEmail()
 		if subject == "" && email == "" {
 			return errors.New("员工身份映射缺少 subject 或 email，请联系管理员")
@@ -104,7 +115,7 @@ func validateSSOEmployees(employees []ssoEmployeeIdentity, accounts map[string]s
 			seenSubject[subject] = true
 		}
 		if email != "" {
-			if !validMailbox(email) || seenEmail[email] {
+			if canonicalEmployeeEmail(email) == "" || seenEmail[email] {
 				return errors.New("员工身份映射的邮箱无效或重复，请联系管理员")
 			}
 			seenEmail[email] = true
@@ -112,7 +123,6 @@ func validateSSOEmployees(employees []ssoEmployeeIdentity, accounts map[string]s
 		if employee.DisplayName != "" && (len(employee.DisplayName) > 120 || strings.IndexFunc(employee.DisplayName, unicode.IsControl) >= 0) {
 			return errors.New("员工身份映射的显示名无效，请联系管理员")
 		}
-		seenAccount := map[string]bool{}
 		for _, account := range employee.Accounts {
 			if !validClaudeID(account.AccountID) || seenAccount[account.AccountID] {
 				return errors.New("员工身份映射的账号无效或重复，请联系管理员")
@@ -140,9 +150,6 @@ func validateSSOEmployees(employees []ssoEmployeeIdentity, accounts map[string]s
 	return nil
 }
 
-// claimsEmail extracts the employee email from merged ID token and userinfo
-// claims. Casdoor returns both `email` and `preferred_username` depending on
-// the deployment, so the explicit email always wins.
 // claimValue finds a claim by any of its known names. OIDC standard claims are
 // lowercase, but Casdoor JWT-Custom fields are commonly PascalCase
 // (Email/DisplayName/IsForbidden), so matching falls back to a case-insensitive
@@ -163,17 +170,66 @@ func claimValue(claims map[string]any, keys ...string) (any, bool) {
 	return nil, false
 }
 
-func claimsEmail(claims map[string]any) string {
-	for _, key := range []string{"email", "Email", "preferred_username", "preferredUsername", "PreferredUsername", "upn", "UPN"} {
-		if value, ok := claimValue(claims, key); ok {
-			text, _ := value.(string)
-			text = strings.TrimSpace(text)
-			if text != "" && validMailbox(text) {
-				return text
+// Keep email and verification bound to one document. An ID token may omit
+// verification when the provider returns the verified email in UserInfo.
+func employeeEmail(claims, userinfo map[string]any) (string, bool) {
+	var email string
+	for _, doc := range []map[string]any{claims, userinfo} {
+		raw, present := doc["email"]
+		if !present {
+			raw, present = doc["Email"]
+		}
+		if !present {
+			continue
+		}
+		address := canonicalEmployeeEmail(toSSOString(raw))
+		if address == "" || (email != "" && address != email) {
+			return "", false
+		}
+		email = address
+		verified := false
+		for _, key := range []string{"email_verified", "EmailVerified", "emailVerified"} {
+			if v, ok := doc[key]; ok {
+				if v != true {
+					return email, false
+				}
+				verified = true
 			}
 		}
+		if verified {
+			return email, true
+		}
 	}
-	return ""
+	return email, false
+}
+
+func employeeForbidden(doc map[string]any) bool {
+	for _, key := range []string{"isForbidden", "IsForbidden", "is_forbidden"} {
+		if value, ok := doc[key]; ok {
+			// Only an explicitly recognized false allows processing to continue.
+			switch v := value.(type) {
+			case bool:
+				if !v {
+					continue
+				}
+			case float64:
+				if v == 0 {
+					continue
+				}
+			case json.Number:
+				mantissa, _, _ := strings.Cut(strings.ToLower(v.String()), "e")
+				if json.Valid([]byte(v)) && strings.Trim(mantissa, "-0.") == "" {
+					continue
+				}
+			case string:
+				if v == "0" || strings.EqualFold(v, "false") {
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func claimsString(claims map[string]any, keys ...string) string {
@@ -184,26 +240,9 @@ func claimsString(claims map[string]any, keys ...string) string {
 	return ""
 }
 
-func claimsBool(claims map[string]any, keys ...string) bool {
-	value, ok := claimValue(claims, keys...)
-	if !ok {
-		return false
-	}
-	switch typed := value.(type) {
-	case bool:
-		return typed
-	case string:
-		return strings.EqualFold(typed, "true") || typed == "1"
-	default:
-		return false
-	}
-}
-
-// canonicalEmployeeEmail parses and normalizes an address for mapping.
 func canonicalEmployeeEmail(raw string) string {
-	address, err := mail.ParseAddress(strings.TrimSpace(raw))
-	if err != nil {
+	if strings.Count(raw, "@") != 1 || !validMailbox(raw) {
 		return ""
 	}
-	return strings.ToLower(address.Address)
+	return strings.ToLower(raw)
 }

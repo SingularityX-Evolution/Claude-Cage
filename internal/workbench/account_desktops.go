@@ -39,6 +39,7 @@ func (s *Server) accountDesktopsSupported() bool {
 func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 	id, action := r.PathValue("id"), r.PathValue("action")
 	browser := action == "browser" || action == "browser-ip" || action == "browser-claude"
+	employee, scoped := scopedEmployee(r.Context())
 	if !validClaudeID(id) || !(r.Method == "GET" && (action == "vnc" || action == "vnc-credentials" || action == "clipboard" || action == "input") || r.Method == "POST" && (action == "start" || action == "stop" || action == "resize" || browser)) {
 		http.NotFound(w, r)
 		return
@@ -69,6 +70,10 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 	s.claudeAccounts.mu.Unlock()
 	if err != nil {
 		requestError(w, err)
+		return
+	}
+	if scoped && !employee.ownsDesktop(&list, id) {
+		employeeDenied(w)
 		return
 	}
 	if list.desktopOwner(id) == nil && list.PendingDesktop != id && (list.find(id) == nil || list.DesktopRedirects[id] != "") {
@@ -122,6 +127,10 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.claudeAccounts.mu.Unlock()
 			return err
+		}
+		if scoped && (employee.lifetime.Err() != nil || !employee.ownsDesktop(&current, id)) {
+			s.claudeAccounts.mu.Unlock()
+			return errors.New("Desktop 归属已变化，请刷新列表")
 		}
 		selected := current.desktopOwner(id)
 		// Older callers can launch an existing account by its registry ID.

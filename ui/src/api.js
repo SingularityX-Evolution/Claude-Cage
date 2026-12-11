@@ -62,7 +62,9 @@ export async function api(path, body, method, headers = {}, { signal } = {}) {
   let response = await send();
   // Authentication fails before a handler runs, so retrying this rejected
   // request once does not repeat an accepted mutation.
-  if (response.status === 401 && path !== "/session" && nativeAvailable()) {
+  if (response.status === 401 && response.headers.get("X-Cage-SSO") === "required") {
+    window.dispatchEvent(new Event("cage-sso-required"));
+  } else if (response.status === 401 && path !== "/session" && nativeAvailable()) {
     await renewSession();
     response = await send();
   }
@@ -178,4 +180,6 @@ export function normalizeURL(text) {
   return "https://www.google.com/search?q=" + encodeURIComponent(value);
 }
 
-installAgentNativeConsumer({ api, native, nativeAvailable, getContext: getClientContext });
+export function startWorkbenchNativeConsumer() {
+  return installAgentNativeConsumer({ api, native, nativeAvailable, getContext: getClientContext });
+}

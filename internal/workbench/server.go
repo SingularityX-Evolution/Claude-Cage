@@ -50,6 +50,9 @@ type controlFile struct {
 	Controller ControllerIdentity `json:"controller"`
 }
 type Server struct {
+	mailIdentityOnce                                 sync.Once
+	mailMapping                                      mailIdentityConfig
+	mailMappingErr                                   error
 	shellLoginWatch                                  shellLoginWatchState
 	desktopCatalogRevision                           atomic.Uint64
 	desktopLoginWatch                                desktopWatchState
@@ -392,6 +395,14 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 }
 func (s *Server) handler() http.Handler {
 	mux := newDiscoverableMux()
+	// Every new or delegated route is operator-only until registered here with
+	// its own employee resource checks.
+	employeeRoutes := make(map[string]bool)
+	employeeRoute := func(pattern string, handler http.HandlerFunc) {
+		employeeRoutes[pattern] = true
+		mux.HandleFunc(pattern, handler)
+	}
+
 	mux.HandleFunc("GET /api/agent/routes", func(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, mux.routes())
 	})
@@ -476,15 +487,15 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/diagnostics", s.diagnosticStatus)
 	mux.HandleFunc("POST /api/diagnostics/events", s.diagnosticEvent)
 	mux.HandleFunc("GET /api/diagnostics/export", s.diagnosticExport)
-	mux.HandleFunc("GET /api/claude-accounts", s.ssoProtect(s.listClaudeAccounts))
-	mux.HandleFunc("POST /api/claude-accounts", s.ssoProtect(s.mutateClaudeAccounts))
-	mux.HandleFunc("POST /api/claude-account-browsers", s.ssoProtect(s.newAccountBrowser))
-	mux.HandleFunc("GET /api/mail", s.ssoProtect(s.mailState))
-	mux.HandleFunc("POST /api/mail/accounts/{id}/tasks", s.ssoScopedAccount(s.mailCreateTask))
-	mux.HandleFunc("POST /api/mail/test-tasks", s.ssoProtect(s.mailCreateTestTask))
-	mux.HandleFunc("POST /api/mail/accounts/{id}/sync", s.ssoScopedAccount(s.mailRetrySync))
-	mux.HandleFunc("GET /api/mail/accounts/{id}/messages/{message}", s.ssoScopedAccount(s.mailMessageDetail))
-	mux.HandleFunc("POST /api/mail/accounts/{id}/messages/{message}/open-link", s.ssoScopedAccount(s.mailOpenLink))
+	employeeRoute("GET /api/claude-accounts", s.listClaudeAccounts)
+	employeeRoute("POST /api/claude-accounts", s.mutateClaudeAccounts)
+	employeeRoute("POST /api/claude-account-browsers", s.newAccountBrowser)
+	employeeRoute("GET /api/mail", s.mailState)
+	employeeRoute("POST /api/mail/accounts/{id}/tasks", ssoScopedAccount(s.mailCreateTask))
+	employeeRoute("POST /api/mail/test-tasks", s.mailCreateTestTask)
+	employeeRoute("POST /api/mail/accounts/{id}/sync", ssoScopedAccount(s.mailRetrySync))
+	employeeRoute("GET /api/mail/accounts/{id}/messages/{message}", ssoScopedAccount(s.mailMessageDetail))
+	employeeRoute("POST /api/mail/accounts/{id}/messages/{message}/open-link", ssoScopedAccount(s.mailOpenLink))
 	mux.HandleFunc("GET /api/sso/status", s.ssoStatus)
 	mux.HandleFunc("GET /api/sso/login", s.ssoLogin)
 	mux.HandleFunc("GET /api/sso/callback", s.ssoCallback)
@@ -600,13 +611,15 @@ func (s *Server) handler() http.Handler {
 		jsonReply(w, map[string]any{"password": s.credentials.VNCPassword, "display_scale": s.credentials.DisplayScale, "dynamic_scale": s.credentials.DynamicScale, "pixel_wheel": true})
 	})
 	mux.HandleFunc("GET /api/vnc", s.vnc)
-	mux.HandleFunc("GET /api/desktop-instances", s.desktopCatalog)
-	mux.HandleFunc("POST /api/desktop-instances", s.newAccountDesktop)
+	employeeRoute("GET /api/desktops", s.ssoAlias(s.desktopCatalog))
+	employeeRoute("POST /api/account-browser", s.ssoAlias(s.newAccountBrowser))
+	employeeRoute("GET /api/desktop-instances", s.desktopCatalog)
+	employeeRoute("POST /api/desktop-instances", s.newAccountDesktop)
 	mux.HandleFunc("POST /api/desktop-instances/restore-default", s.restoreDefaultDesktop)
-	mux.HandleFunc("DELETE /api/desktop-instances/{id}", s.deleteAccountDesktop)
-	mux.HandleFunc("POST /api/desktop-instances/{id}/metadata", s.updateAccountDesktopMetadata)
-	mux.HandleFunc("GET /api/desktop-instances/{id}/{action}", s.accountDesktop)
-	mux.HandleFunc("POST /api/desktop-instances/{id}/{action}", s.accountDesktop)
+	employeeRoute("DELETE /api/desktop-instances/{id}", s.ssoDesktop(s.deleteAccountDesktop))
+	employeeRoute("POST /api/desktop-instances/{id}/metadata", s.ssoDesktop(s.updateAccountDesktopMetadata))
+	employeeRoute("GET /api/desktop-instances/{id}/{action}", s.ssoDesktop(s.accountDesktop))
+	employeeRoute("POST /api/desktop-instances/{id}/{action}", s.ssoDesktop(s.accountDesktop))
 	mux.HandleFunc("GET /api/desktop-apps/{plugin}/{app}/{action}", s.desktopApp)
 	mux.HandleFunc("POST /api/desktop-apps/{plugin}/{app}/{action}", s.desktopApp)
 	mux.HandleFunc("GET /api/claude-desktop", s.claudeDesktopStatus)
@@ -614,20 +627,21 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/claude-desktop/vnc", s.claudeDesktopVNC)
 	mux.HandleFunc("POST /api/claude-desktop/resize", s.claudeDesktopResize)
 	mux.HandleFunc("POST /api/claude-desktop/{action}", s.claudeDesktopAction)
-	mux.HandleFunc("GET /api/terminals", s.listTerminals)
+	employeeRoute("GET /api/terminals", s.listTerminals)
 	mux.HandleFunc("GET /api/audio", s.audio)
 	mux.HandleFunc("GET /api/audio/input", s.audioInput)
 	mux.HandleFunc("GET /api/clipboard", s.sharedClipboard)
 	mux.HandleFunc("POST /api/clipboard/files", s.clipboardArchive)
 	mux.HandleFunc("GET /api/clipboard/files/{id}", s.clipboardArchive)
 	mux.HandleFunc("DELETE /api/clipboard/files/{id}", s.clipboardArchive)
-	mux.HandleFunc("POST /api/terminals", s.newTerminal)
-	mux.HandleFunc("DELETE /api/terminals/{id}", s.closeTerminal)
-	mux.HandleFunc("POST /api/terminals/{id}/login-link", s.terminalLoginLink)
-	mux.HandleFunc("POST /api/terminals/{id}/metadata", s.terminalSessionMetadata)
-	mux.HandleFunc("GET /api/terminals/{id}/stream", s.terminalStream)
+	employeeRoute("POST /api/terminals", s.newTerminal)
+	employeeRoute("DELETE /api/terminals/{id}", s.closeTerminal)
+	employeeRoute("POST /api/terminals/{id}/login-link", s.terminalLoginLink)
+	employeeRoute("POST /api/terminals/{id}/metadata", s.terminalSessionMetadata)
+	employeeRoute("GET /api/terminals/{id}/stream", s.terminalStream)
 	web, _ := fs.Sub(assets, "web")
-	mux.Handle("GET /", http.FileServer(http.FS(web)))
+	static := http.FileServer(http.FS(web))
+	mux.Handle("GET /", static)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin, err := url.Parse(s.origin)
 		if err != nil || r.Host != origin.Host {
@@ -639,11 +653,41 @@ func (s *Server) handler() http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://"+origin.Host+"; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; object-src 'none'; frame-src "+s.origin+hostViewPrefix+"; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		ssoEnabled := s.ssoService().config.enabled
+		public := publicSSORequest(r)
+		if ssoEnabled && !public {
+			session, ok := s.ssoEmployeeSession(r)
+			if !ok {
+				w.Header().Set("X-Cage-SSO", "required")
+				http.Error(w, "请先使用飞书登录", http.StatusUnauthorized)
+				return
+			}
+			_, pattern := mux.Handler(r)
+			if !session.IsAdmin && (r.URL.RawPath != "" || !employeeRoutes[pattern]) {
+				employeeDenied(w)
+				return
+			}
+			ctx, cancel := context.WithCancel(context.WithValue(r.Context(), ssoEmployeeKey{}, session))
+			stop := context.AfterFunc(session.lifetime, cancel)
+			defer func() { stop(); cancel() }()
+			r = r.WithContext(ctx)
+			defer interruptHTTPOnCancel(w, r)()
+		}
 		if (r.Method != "GET" && r.Method != "HEAD") || strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 			if r.Header.Get("Origin") != s.origin {
 				http.Error(w, "Origin refused", 403)
 				return
 			}
+		}
+		// Bootstrap is always answered by this listener, including before a
+		// local launcher ticket exists or when the selected workload is remote.
+		if ssoEnabled && public && !isSSOBootstrapPath(r.URL.Path) {
+			static.ServeHTTP(w, r)
+			return
+		}
+		if (ssoEnabled && public) || r.URL.Path == "/api/sso/status" {
+			mux.ServeHTTP(w, r)
+			return
 		}
 		// A plugin's page belongs to the currently selected workload (local or
 		// sandbox-proxied from the active remote host), and sets its own headers.
@@ -668,7 +712,7 @@ func (s *Server) handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/session" && r.URL.Path != "/api/launch" && r.URL.Path != "/api/handoff" && !isSSOBootstrapPath(r.URL.Path) {
+		if !ssoEnabled && strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/session" && r.URL.Path != "/api/launch" && r.URL.Path != "/api/handoff" && !isSSOBootstrapPath(r.URL.Path) {
 			c, e := r.Cookie(s.cookieName())
 			if e != nil || !equalSecret(c.Value, s.session) {
 				http.Error(w, "请从 Cage 应用重新打开工作台", 401)
@@ -750,7 +794,9 @@ func (s *Server) handler() http.Handler {
 			}
 			r = r.WithContext(ctx)
 		}
-		defer interruptHTTPOnCancel(w, r)()
+		if !ssoEnabled {
+			defer interruptHTTPOnCancel(w, r)()
+		}
 		response := &diagnosticResponse{ResponseWriter: w}
 		w = response
 		defer func() {

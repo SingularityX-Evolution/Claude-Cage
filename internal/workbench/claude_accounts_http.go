@@ -43,7 +43,8 @@ type claudeAccountInput struct {
 }
 
 func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("panel") == "visible" {
+	_, scoped := scopedEmployee(r.Context())
+	if !scoped && r.URL.Query().Get("panel") == "visible" {
 		m := &s.claudeAccounts
 		m.mu.Lock()
 		if m.panelRunning {
@@ -83,7 +84,8 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 			requestError(w, viewErr)
 			return
 		}
-		s.startClaudePanelUsage(list)
+		_, scoped := scopedEmployee(r.Context())
+		s.startClaudePanelBatch(list, !scoped)
 		m := &s.claudeAccounts
 		m.mu.Lock()
 		view.UsagePanelRunning = m.panelRunning
