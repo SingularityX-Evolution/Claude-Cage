@@ -86,6 +86,9 @@ type Server struct {
 	claudeAccounts                                   claudeAccountManager
 	tokenUsage                                       tokenUsageService
 	accountNetworks                                  accountNetworks
+	mailMu                                           sync.Mutex
+	mailCtl                                          *mailController
+	mailLinkOpen                                     func(context.Context, claudeAccount, string) error
 	favoriteStore                                    favoriteStore
 	diagnosticMu                                     sync.Mutex
 	diagnosticReports                                eventBudget
@@ -473,6 +476,12 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/claude-accounts", s.listClaudeAccounts)
 	mux.HandleFunc("POST /api/claude-accounts", s.mutateClaudeAccounts)
 	mux.HandleFunc("POST /api/claude-account-browsers", s.newAccountBrowser)
+	mux.HandleFunc("GET /api/mail", s.mailState)
+	mux.HandleFunc("POST /api/mail/accounts/{id}/tasks", s.mailCreateTask)
+	mux.HandleFunc("POST /api/mail/test-tasks", s.mailCreateTestTask)
+	mux.HandleFunc("POST /api/mail/accounts/{id}/sync", s.mailRetrySync)
+	mux.HandleFunc("GET /api/mail/accounts/{id}/messages/{message}", s.mailMessageDetail)
+	mux.HandleFunc("POST /api/mail/accounts/{id}/messages/{message}/open-link", s.mailOpenLink)
 	mux.HandleFunc("GET /api/token-usage", s.usage().get)
 	mux.HandleFunc("POST /api/token-usage", s.usage().mutate)
 	mux.HandleFunc("GET /api/vault", s.vaultList)
