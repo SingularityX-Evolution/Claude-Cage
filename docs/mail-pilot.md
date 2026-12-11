@@ -185,3 +185,29 @@ in state responses.
 `gmail.readonly` is the minimum scope for `format=raw`:
 `https://www.googleapis.com/auth/gmail.readonly`. A new consent is required
 once; after that the same service token and task route are used unchanged.
+
+## Real cross-host verification (2026-12-11)
+
+After the Mini service was granted `gmail.readonly`, the pilot passed these real
+checks with no manual `.eml` export or import:
+
+- Existing pre-consent task `qpawbmECKxPy6i698PBXO6PR-NO_dGtd` (subject
+  `Cage 自动正文同步验收 2026-12-11 16:26`) was resynced from the UI and stored
+  as `b545f596...eml` with mode `0600` and a matching SHA-256.
+- A new Cage test task `iAXbohY3PCUEbPd9zoqnklTLlGxfb5Bm` received exactly one
+  new email (subject `Cage 全自动正文同步验收 2026-12-11 17:55`, link
+  `https://example.com/cage-pilot/AUTO-SYNC-20261211-1755`). Cage reached
+  `mail_received/INBOX` at 17:55:15 and stored the original automatically at
+  17:55:23 as `7743146b...eml`, `0600`, SHA-256
+  `7743146bd4e59ddb2bd23462bd4f39b766f74d7948f9734a037ca6db765b0e9e`, without
+  clicking the retry button.
+- Clicking the new message's only link opened it in the Pilot account Debian
+  Chromium; the window title was `Example Domain - Chromium` and the address bar
+  URL was exactly `https://example.com/cage-pilot/AUTO-SYNC-20261211-1755`.
+- The Mini original route still rejected an unauthenticated request with `401`
+  and an unknown task with `404`; `/api/mail` state contained no service URL,
+  bearer token, raw headers or identity file. The labelled
+  `test-cage-pilot.eml` sample remained present and marked as a test copy.
+
+Evidence JSON and UI screenshots are stored locally under
+`~/.cage-mail-pilot/evidence/` and are not part of the repository.
