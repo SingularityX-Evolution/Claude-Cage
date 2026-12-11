@@ -5,6 +5,10 @@
 
 ## 架构
 
+启用 `CAGE_SSO_ENABLED=1` 后，员工须通过浏览器直接访问工作负载的独立监听地址。桌面网关代理、已配对手机和没有员工会话的宿主机 CLI 都无法代为访问。
+
+SSO 模式会跳过后台的自动桌面状态同步（auto-reconcile）和更新后的自动重新绑定。这两项后台任务缺少员工身份，无法判断可操作哪些桌面。
+
 - **只由受信任的 workbench 服务端读取 SSO 配置**：`internal/workbench/sso_*.go` 从进程环境读取
   `CAGE_SSO_*`，不下发到 renderer，也不编译进桌面发行包。
 - **标准 OIDC Authorization Code + PKCE（S256）**：

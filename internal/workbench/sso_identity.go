@@ -204,30 +204,31 @@ func employeeEmail(claims, userinfo map[string]any) (string, bool) {
 }
 
 func employeeForbidden(doc map[string]any) bool {
-	for _, key := range []string{"isForbidden", "IsForbidden", "is_forbidden"} {
-		if value, ok := doc[key]; ok {
-			// Only an explicitly recognized false allows processing to continue.
-			switch v := value.(type) {
-			case bool:
-				if !v {
-					continue
-				}
-			case float64:
-				if v == 0 {
-					continue
-				}
-			case json.Number:
-				mantissa, _, _ := strings.Cut(strings.ToLower(v.String()), "e")
-				if json.Valid([]byte(v)) && strings.Trim(mantissa, "-0.") == "" {
-					continue
-				}
-			case string:
-				if v == "0" || strings.EqualFold(v, "false") {
-					continue
-				}
-			}
-			return true
+	for key, value := range doc {
+		if !strings.EqualFold(key, "isForbidden") && !strings.EqualFold(key, "is_forbidden") {
+			continue
 		}
+		// Every prohibition claim must be an explicitly recognized false.
+		switch v := value.(type) {
+		case bool:
+			if !v {
+				continue
+			}
+		case float64:
+			if v == 0 {
+				continue
+			}
+		case json.Number:
+			mantissa, _, _ := strings.Cut(strings.ToLower(v.String()), "e")
+			if json.Valid([]byte(v)) && strings.Trim(mantissa, "-0.") == "" {
+				continue
+			}
+		case string:
+			if v == "0" || strings.EqualFold(v, "false") {
+				continue
+			}
+		}
+		return true
 	}
 	return false
 }

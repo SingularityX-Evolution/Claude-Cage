@@ -76,7 +76,7 @@ func TestSSOUserinfoBindingAndForbiddenAliases(t *testing.T) {
 		}
 	}
 	for _, value := range []any{true, 1, "1", "true", nil, "off", 2, []any{}, map[string]any{}} {
-		for _, key := range []string{"isForbidden", "IsForbidden", "is_forbidden"} {
+		for _, key := range []string{"isForbidden", "IsForbidden", "is_forbidden", "ISFORBIDDEN", "Is_FoRbIdDeN"} {
 			doc := map[string]any{key: value}
 			if !employeeForbidden(doc) {
 				t.Fatal("invalid prohibition accepted", key)
@@ -92,12 +92,12 @@ func TestSSOUserinfoBindingAndForbiddenAliases(t *testing.T) {
 		h.idp.mutate = func(c map[string]any) {
 			c["isForbidden"] = false
 			if location == "token" {
-				c["IsForbidden"] = 1
+				c["ISFORBIDDEN"] = 1
 			}
 		}
 		info := map[string]any{"sub": "subject-alice", "isForbidden": false}
 		if location == "userinfo" {
-			info["is_forbidden"] = 1
+			info["Is_FoRbIdDeN"] = 1
 		}
 		h.idp.setUserinfo(info)
 		loc, _, err := h.callbackLocation()

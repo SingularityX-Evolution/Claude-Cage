@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { parseHTML } from "linkedom";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { createServer } from "vite";
+
+test("employee sign-in pins initial HTTP and desktop WebSocket requests to the local workload", async (t) => {
+  const { window } = parseHTML("<html><body><div id='root'></div></body></html>");
+  const sockets = [];
+  // Capture the noVNC constructor URL without opening a network connection.
+  class TestRFB extends EventTarget {
+    constructor(_container, url) { super(); sockets.push(url); }
+    sendKey() {}
+    disconnect() {}
+  }
+  Object.assign(globalThis, {
+    window, document: window.document, location: new URL("http://localhost/"), TestRFB,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  window.location = globalThis.location;
+  const vite = await createServer({
+    root: fileURLToPath(new URL("../", import.meta.url)), configFile: false, appType: "custom",
+    server: { middlewareMode: true, hmr: false, watch: null },
+    plugins: [{
+      name: "stub-novnc-transport",
+      enforce: "pre",
+      resolveId(id) {
+        if (id.endsWith("/novnc/core/rfb.js")) return "\0test-rfb";
+        if (id.endsWith("/novnc/core/input/util.js")) {
+          return fileURLToPath(new URL("../vendor/novnc/core/input/util.js", import.meta.url));
+        }
+      },
+      load(id) { if (id === "\0test-rfb") return "export default globalThis.TestRFB"; },
+    }],
+  });
+  t.after(() => vite.close());
+  const { SSOGate } = await vite.ssrLoadModule("/src/sso.jsx");
+  const { getClientContext } = await vite.ssrLoadModule("/src/client-context.mjs");
+  // Warm the lazy import so React's act() also flushes its mount effects.
+  await vite.ssrLoadModule("/src/employee-workbench.jsx");
+
+  let status = null;
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (path, { headers }) => {
+    if (path === "/api/sso/status") {
+      return status ? Response.json(status) : new Response("", { status: 500 });
+    }
+    requests.push([path, headers["X-Cage-Connection"]]);
+    switch (path) {
+      case "/api/mail": return Response.json({ accounts: [] });
+      case "/api/claude-accounts": return Response.json({ accounts: [{ id: "assigned", label: "Assigned" }] });
+      case "/api/claude-account-browsers": return Response.json({ id: "assigned" });
+      case "/api/desktop-instances/assigned/browser":
+      case "/api/desktop-instances/assigned/vnc-credentials": return Response.json({});
+      default: throw new Error("unexpected request " + path);
+    }
+  });
+  const element = document.getElementById("root");
+  const root = createRoot(element);
+  t.after(() => act(() => root.unmount()));
+  const child = React.createElement("p", null, "operator workbench");
+  const gate = () => React.createElement(SSOGate, null, child);
+  await act(() => root.render(gate()));
+  assert.ok(element.querySelector('[role="alert"]'));
+  assert.deepEqual([...element.querySelectorAll("button")].map(b => b.textContent), ["重新读取登录状态"]);
+  assert.doesNotMatch(element.textContent, /operator workbench|Casdoor/);
+  assert.equal(requests.length, 0);
+
+  status = { enabled: true, authenticated: true, employee: { is_admin: false, expires_at: Date.now() / 1000 + 100 } };
+  await act(() => element.querySelector("button").click());
+  assert.deepEqual(requests.map(([path]) => path).sort(), ["/api/claude-accounts", "/api/mail"]);
+  await act(() => root.render(gate()));
+  const openBrowser = [...element.querySelectorAll("button")].find(b => b.textContent === "打开账号浏览器");
+  await act(() => openBrowser.click());
+  assert.deepEqual(sockets, ["ws://localhost/api/desktop-instances/assigned/vnc?connection=local"]);
+  assert.ok(requests.every(([, connection]) => connection === "local"));
+
+  status = { enabled: true, authenticated: false };
+  await act(() => window.dispatchEvent(new window.Event("cage-sso-required")));
+  assert.match(element.textContent, /Casdoor/);
+  assert.deepEqual(getClientContext(), { mode: "none", connection_id: "" });
+});

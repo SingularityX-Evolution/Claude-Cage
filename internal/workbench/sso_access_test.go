@@ -35,6 +35,9 @@ func TestSSOAuthorizationBoundary(t *testing.T) {
 			t.Errorf("incorrect catalog on %s (HTTP %d)", path, response.Code)
 		}
 	}
+	if got := h.requestWithConnection("GET", "/api/mail", token, "", "disconnected").Code; got != http.StatusConflict {
+		t.Errorf("standalone gateway accepted stale connection (HTTP %d)", got)
+	}
 	for _, action := range []string{"vnc", "vnc-credentials", "clipboard", "input", "start", "stop", "resize", "browser", "browser-ip", "browser-claude", "metadata"} {
 		method, body := "GET", ""
 		switch action {
@@ -71,8 +74,6 @@ func TestSSOAuthorizationBoundary(t *testing.T) {
 			t.Errorf("shared PTY %s = %d", kind, got)
 		}
 	}
-	h.server.remote = newRemoteGateway(h.server.profile)
-	defer h.server.remote.close()
 	h.server.remote.setRemote(true)
 	for _, tc := range []struct {
 		path, token string
@@ -130,7 +131,7 @@ func TestSSOStreamRevocation(t *testing.T) {
 				if token != "" {
 					request.AddCookie(&http.Cookie{Name: h.server.ssoCookieName(), Value: token})
 				}
-				ws, res, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(h.app.URL, "http")+path, request.Header)
+				ws, res, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(h.app.URL, "http")+path+"?connection=local", request.Header)
 				if res == nil {
 					t.Fatal("missing WebSocket handshake response")
 				}
@@ -184,9 +185,18 @@ func TestSSOScopedAccountPollingAndDefault(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: h.server.ssoCookieName(), Value: token})
 	emp, _ := h.server.ssoEmployeeSession(r)
 	r = r.WithContext(context.WithValue(r.Context(), ssoEmployeeKey{}, emp))
-	_, targets, err := h.server.claudePanelView(r.Context())
+	panel, targets, err := h.server.claudePanelView(r.Context())
 	if err != nil || len(targets.Accounts) != 1 || targets.Accounts[0].ID != ssoTestAccountA {
 		t.Fatal("account polling includes other employees")
+	}
+	if panel.Scheduling != (claudeScheduling{}) {
+		t.Fatal("employee panel exposes global scheduling")
+	}
+	for _, ctx := range []context.Context{context.Background(), context.WithValue(r.Context(), ssoEmployeeKey{}, ssoSession{IsAdmin: true})} {
+		panel, _, err := h.server.claudePanelView(ctx)
+		if err != nil || panel.Scheduling != (claudeScheduling{}).defaults() {
+			t.Fatal("operator panel missing global scheduling")
+		}
 	}
 	targets.PendingLogin = ssoTestAccountB
 	if emp.accountList(targets).PendingLogin != "" {

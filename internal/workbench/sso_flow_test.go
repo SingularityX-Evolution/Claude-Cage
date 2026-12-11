@@ -34,6 +34,8 @@ type ssoHarness struct {
 func newSSOHarness(t *testing.T) *ssoHarness {
 	t.Helper()
 	harness := &ssoHarness{t: t, server: testServer(t), env: map[string]string{}}
+	harness.server.remote = newRemoteGateway(harness.server.profile)
+	t.Cleanup(harness.server.remote.close)
 	// The handler validates the Host header against s.origin, so serve it from
 	// a real loopback listener and adopt that origin for cookies and redirects.
 	harness.app = httptest.NewServer(harness.server.handler())
@@ -248,11 +250,15 @@ func (h *ssoHarness) callbackLocation() (string, *http.Response, error) {
 
 func (h *ssoHarness) request(method, path, ssoToken, body string) *ssoResponse {
 	h.t.Helper()
+	return h.requestWithConnection(method, path, ssoToken, body, "local")
+}
+
+func (h *ssoHarness) requestWithConnection(method, path, ssoToken, body, connection string) *ssoResponse {
+	h.t.Helper()
 	request, _ := http.NewRequest(method, h.server.origin+path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
-	if method != http.MethodGet && method != http.MethodHead {
-		request.Header.Set("Origin", h.server.origin)
-	}
+	request.Header.Set("Origin", h.server.origin)
+	request.Header.Set(connectionHeader, connection)
 	request.AddCookie(&http.Cookie{Name: h.server.cookieName(), Value: h.server.session})
 	if ssoToken != "" {
 		request.AddCookie(&http.Cookie{Name: h.server.ssoCookieName(), Value: ssoToken})

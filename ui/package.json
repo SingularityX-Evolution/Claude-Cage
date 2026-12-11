@@ -27,6 +27,7 @@
     "@vitejs/plugin-react": "6.1.2",
     "eslint": "10.14.0",
     "globals": "17.13.0",
+    "linkedom": "0.18.12",
     "prettier": "3.9.10",
     "vite": "8.3.5"
   }

@@ -1,12 +1,25 @@
-import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { LogIn, LogOut, LoaderCircle, ShieldCheck } from "lucide-react";
 import { api } from "./api";
+import { getClientContext, setClientContext } from "./client-context.mjs";
 import { useTranslation } from "./interface-language.mjs";
 import { employeeEmail, employeeName, loginPath, ssoErrorText } from "./sso.mjs";
 import logo from "./logo.png";
 import "./sso.css";
 
 const EmployeeWorkbench = lazy(() => import("./employee-workbench.jsx"));
+
+function LocalEmployeeWorkbench() {
+  const [ready, setReady] = useState(false);
+  useLayoutEffect(() => {
+    const previous = getClientContext();
+    setClientContext({ mode: "local", connection_id: "local" });
+    setReady(true);
+    return () => setClientContext(previous);
+  }, []);
+  // Mount children only once both HTTP and WebSocket calls target this workload.
+  return <Suspense fallback={<SSOLoading />}>{ready && <EmployeeWorkbench />}</Suspense>;
+}
 
 function ssoReturnTarget() {
   return window.location.pathname + window.location.search;
@@ -102,17 +115,21 @@ function SSOEmployeeBar({ employee, busy, onLogout }) {
 export function SSOGate({ children }) {
   const tr = useTranslation();
   const [status, setStatus] = useState(null);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setLoadError] = useState(false);
   const [errorCode, setErrorCode] = useState(readErrorCode);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const value = await api("/sso/status");
-      setStatus(value);
-      setLoadError("");
-    } catch (e) {
-      setLoadError(e.message);
+      if (typeof value?.enabled === "boolean") {
+        setStatus(value);
+        setLoadError(false);
+      } else {
+        setLoadError(true);
+      }
+    } catch {
+      setLoadError(true);
     }
   }, []);
 
@@ -148,19 +165,23 @@ export function SSOGate({ children }) {
 
   if (!status && !loadError) return <SSOLoading />;
   if (!status) {
-    return <SSOEntry error={tr(ssoErrorText("provider"))} busy={false} onLogin={login}
-      onRetry={() => { setLoadError(""); void load(); }} configError={false} />;
+    return <main className="sso-gate"><section className="sso-card">
+      <p className="sso-error" role="alert">{tr(ssoErrorText("provider"))}</p>
+      <button type="button" className="sso-retry" onClick={() => { setLoadError(false); void load(); }}>
+        {tr("重新读取登录状态")}
+      </button>
+    </section></main>;
   }
   if (!status.enabled) return children;
   if (status.config_error) return <SSOEntry configError busy={false} onLogin={() => {}} />;
   if (!status.authenticated) {
     return <SSOEntry error={errorCode ? tr(ssoErrorText(errorCode)) : loadError ? tr(ssoErrorText("provider")) : ""}
-      busy={busy} onLogin={login} onRetry={() => { setErrorCode(""); setLoadError(""); void load(); }} configError={false} />;
+      busy={busy} onLogin={login} onRetry={() => { setErrorCode(""); setLoadError(false); void load(); }} configError={false} />;
   }
   return (
     <div className="sso-shell">
       <SSOEmployeeBar employee={status.employee} busy={busy} onLogout={logout} />
-      {status.employee.is_admin ? children : <Suspense fallback={<SSOLoading />}><EmployeeWorkbench /></Suspense>}
+      {status.employee.is_admin ? children : <LocalEmployeeWorkbench />}
     </div>
   );
 }

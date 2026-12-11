@@ -208,9 +208,10 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 	}
 	if scoped {
 		list = employee.accountList(list)
+	} else {
+		view.Scheduling = list.Scheduling
 	}
 	view.Accounts, view.LoginNotice = make([]claudePanelAccount, len(list.Accounts)), m.loginNotice
-	view.Scheduling = list.Scheduling
 	view.UsagePanelRunning = m.panelRunning
 	for i := range view.Accounts {
 		view.Accounts[i].claudeAccount = list.Accounts[i]
