@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -70,7 +69,7 @@ func (s *Server) mailController() *mailController {
 	s.mailMu.Lock()
 	defer s.mailMu.Unlock()
 	if s.mailCtl == nil {
-		s.mailCtl = newMailController(s.profile, os.LookupEnv)
+		s.mailCtl = newMailController(s.profile, s.lookupEnv)
 	}
 	return s.mailCtl
 }
@@ -112,6 +111,9 @@ func (s *Server) mailState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, account := range list.Accounts {
+		if !s.ssoVisibleAccount(r, account.ID) {
+			continue
+		}
 		state := mailAccountState{
 			AccountID:   account.ID,
 			Label:       mailAccountLabel(account),
@@ -237,6 +239,20 @@ func (s *Server) mailCreateTestTask(w http.ResponseWriter, r *http.Request) {
 	if !controller.testAccounts[input.AccountID] {
 		http.Error(w, "该账号不是服务端配置的测试账号", http.StatusForbidden)
 		return
+	}
+	// Under SSO the isolated test entry is still bound to the signed-in
+	// employee: a test account that belongs to someone else is refused before
+	// any service call, and the recipient always comes from the server map.
+	if service := s.ssoService(); service != nil && service.config.enabled {
+		session, ok := s.ssoEmployeeSession(r)
+		if !ok {
+			http.Error(w, "请先使用飞书登录", http.StatusUnauthorized)
+			return
+		}
+		if !session.authorized(input.AccountID) {
+			http.Error(w, "无权访问该测试账号", http.StatusForbidden)
+			return
+		}
 	}
 	recipient := controller.identities[input.AccountID]
 	if recipient == "" {

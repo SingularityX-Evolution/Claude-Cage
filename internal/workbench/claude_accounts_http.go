@@ -56,6 +56,7 @@ func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	s.filterClaudePanelForEmployee(r, &view)
 	jsonReply(w, view)
 	s.pollClaudeAccounts(list)
 }
@@ -63,6 +64,9 @@ func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	var input claudeAccountInput
 	if !readJSON(w, r, &input) {
+		return
+	}
+	if !s.ssoAllowAccountMutation(w, r, input) {
 		return
 	}
 	var err error
@@ -84,6 +88,7 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		view.UsagePanelRunning = m.panelRunning
 		m.mu.Unlock()
+		s.filterClaudePanelForEmployee(r, &view)
 		jsonReply(w, view)
 		return
 	case "refresh", "refresh_default":

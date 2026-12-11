@@ -89,6 +89,9 @@ type Server struct {
 	mailMu                                           sync.Mutex
 	mailCtl                                          *mailController
 	mailLinkOpen                                     func(context.Context, claudeAccount, string) error
+	ssoMu                                            sync.Mutex
+	ssoCtl                                           *ssoService
+	envLookup                                        func(string) (string, bool)
 	favoriteStore                                    favoriteStore
 	diagnosticMu                                     sync.Mutex
 	diagnosticReports                                eventBudget
@@ -473,15 +476,19 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/diagnostics", s.diagnosticStatus)
 	mux.HandleFunc("POST /api/diagnostics/events", s.diagnosticEvent)
 	mux.HandleFunc("GET /api/diagnostics/export", s.diagnosticExport)
-	mux.HandleFunc("GET /api/claude-accounts", s.listClaudeAccounts)
-	mux.HandleFunc("POST /api/claude-accounts", s.mutateClaudeAccounts)
-	mux.HandleFunc("POST /api/claude-account-browsers", s.newAccountBrowser)
-	mux.HandleFunc("GET /api/mail", s.mailState)
-	mux.HandleFunc("POST /api/mail/accounts/{id}/tasks", s.mailCreateTask)
-	mux.HandleFunc("POST /api/mail/test-tasks", s.mailCreateTestTask)
-	mux.HandleFunc("POST /api/mail/accounts/{id}/sync", s.mailRetrySync)
-	mux.HandleFunc("GET /api/mail/accounts/{id}/messages/{message}", s.mailMessageDetail)
-	mux.HandleFunc("POST /api/mail/accounts/{id}/messages/{message}/open-link", s.mailOpenLink)
+	mux.HandleFunc("GET /api/claude-accounts", s.ssoProtect(s.listClaudeAccounts))
+	mux.HandleFunc("POST /api/claude-accounts", s.ssoProtect(s.mutateClaudeAccounts))
+	mux.HandleFunc("POST /api/claude-account-browsers", s.ssoProtect(s.newAccountBrowser))
+	mux.HandleFunc("GET /api/mail", s.ssoProtect(s.mailState))
+	mux.HandleFunc("POST /api/mail/accounts/{id}/tasks", s.ssoScopedAccount(s.mailCreateTask))
+	mux.HandleFunc("POST /api/mail/test-tasks", s.ssoProtect(s.mailCreateTestTask))
+	mux.HandleFunc("POST /api/mail/accounts/{id}/sync", s.ssoScopedAccount(s.mailRetrySync))
+	mux.HandleFunc("GET /api/mail/accounts/{id}/messages/{message}", s.ssoScopedAccount(s.mailMessageDetail))
+	mux.HandleFunc("POST /api/mail/accounts/{id}/messages/{message}/open-link", s.ssoScopedAccount(s.mailOpenLink))
+	mux.HandleFunc("GET /api/sso/status", s.ssoStatus)
+	mux.HandleFunc("GET /api/sso/login", s.ssoLogin)
+	mux.HandleFunc("GET /api/sso/callback", s.ssoCallback)
+	mux.HandleFunc("POST /api/sso/logout", s.ssoLogout)
 	mux.HandleFunc("GET /api/token-usage", s.usage().get)
 	mux.HandleFunc("POST /api/token-usage", s.usage().mutate)
 	mux.HandleFunc("GET /api/vault", s.vaultList)
@@ -661,7 +668,7 @@ func (s *Server) handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/session" && r.URL.Path != "/api/launch" && r.URL.Path != "/api/handoff" {
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/session" && r.URL.Path != "/api/launch" && r.URL.Path != "/api/handoff" && !isSSOBootstrapPath(r.URL.Path) {
 			c, e := r.Cookie(s.cookieName())
 			if e != nil || !equalSecret(c.Value, s.session) {
 				http.Error(w, "请从 Cage 应用重新打开工作台", 401)
@@ -715,7 +722,7 @@ func (s *Server) handler() http.Handler {
 		defer finish()
 		r = r.WithContext(ctx)
 		accountRoute := r.URL.Path == "/api/account" || strings.HasPrefix(r.URL.Path, "/api/account/")
-		bootstrapRoute := r.URL.Path == "/api/session" || r.URL.Path == "/api/launch" || r.URL.Path == "/api/handoff" || r.URL.Path == "/api/remote/manifest"
+		bootstrapRoute := r.URL.Path == "/api/session" || r.URL.Path == "/api/launch" || r.URL.Path == "/api/handoff" || r.URL.Path == "/api/remote/manifest" || isSSOBootstrapPath(r.URL.Path)
 		trustedDesktop := s.hasTrustedView(r)
 		phoneRoom := s.pairedPhoneRoom(r)
 		if strings.HasPrefix(r.URL.Path, "/api/") && !accountRoute && !bootstrapRoute && !strings.HasPrefix(r.URL.Path, "/api/diagnostics") && !(r.Method == "GET" && r.URL.Path == "/api/appearance") {

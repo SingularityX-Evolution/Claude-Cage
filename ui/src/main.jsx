@@ -63,6 +63,7 @@ import { ClaudeDesktop } from "./claude-desktop";
 import { ClaudeAccountsPanel, useClaudeAccounts } from "./claude-accounts";
 import { MailPanel } from "./mail.jsx";
 import { AccountProvider, AccountGate, useAccount } from "./account";
+import { SSOGate } from "./sso.jsx";
 import { BrowserHeader, BrowserTabRail, TerminalHeader, ExpandSidebar, ExpandPane } from "./pane-headers";
 import { useDownloadNotifications, useDesktopFiles } from "./browser-downloads";
 import { BrowserUploads } from "./browser-uploads";
@@ -2948,5 +2949,5 @@ function App() {
   );
 }
 export default function Workbench() {
-  return <AccountProvider><AppearanceProvider><AccountGate><InitializationGate><App /></InitializationGate></AccountGate></AppearanceProvider></AccountProvider>;
+  return <AccountProvider><AppearanceProvider><AccountGate><SSOGate><InitializationGate><App /></InitializationGate></SSOGate></AccountGate></AppearanceProvider></AccountProvider>;
 }

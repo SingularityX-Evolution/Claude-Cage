@@ -3771,5 +3771,19 @@
   "重新同步正文": "Volver a sincronizar el cuerpo",
   "已重新请求同步邮件正文。": "Se ha solicitado de nuevo la sincronización del cuerpo del correo.",
   "暂无本机可读的邮件副本。邮件到达后会自动同步正文。": "Aún no hay copias de correo legibles en este equipo. El cuerpo se sincronizará automáticamente cuando llegue el correo.",
-  "正文由受信邮件服务在到件后自动同步到本机；链接只会在该账号的 Cage 浏览器中打开。": "El cuerpo lo sincroniza automáticamente en este equipo el servicio de correo de confianza al llegar el mensaje; los enlaces solo se abren en el Chromium de Cage de esta cuenta."
+  "正文由受信邮件服务在到件后自动同步到本机；链接只会在该账号的 Cage 浏览器中打开。": "El cuerpo lo sincroniza automáticamente en este equipo el servicio de correo de confianza al llegar el mensaje; los enlaces solo se abren en el Chromium de Cage de esta cuenta.",
+  "正在读取登录状态…": "Leyendo el estado de sesión…",
+  "员工登录": "Acceso de empleado",
+  "请使用公司飞书账号登录 Cage 工作台。": "Inicia sesión en Cage con tu cuenta corporativa de Feishu.",
+  "单点登录尚未正确配置，请联系管理员。": "El inicio de sesión único no está configurado correctamente; contacta con el administrador.",
+  "使用飞书 / Casdoor 登录": "Iniciar sesión con Feishu / Casdoor",
+  "重新读取登录状态": "Volver a leer el estado de sesión",
+  "登录后只会显示分配给你的 Claude 账号与收件邮箱。": "Tras iniciar sesión solo se muestran las cuentas de Claude y los buzones que tengas asignados.",
+  "当前员工": "Empleado actual",
+  "该员工账号已被禁用，无法登录。": "La cuenta de este empleado está deshabilitada y no puede iniciar sesión.",
+  "该邮箱域名不在允许范围内。": "El dominio de este correo no está permitido.",
+  "该员工尚未分配 Claude 账号或收件邮箱，请联系管理员。": "Este empleado aún no tiene cuentas de Claude ni buzones asignados; contacta con el administrador.",
+  "登录请求已失效，请重新登录。": "La solicitud de inicio de sesión ha caducado; vuelve a iniciar sesión.",
+  "登录未获得授权。": "El inicio de sesión no está autorizado.",
+  "登录服务暂时不可用，请稍后重试。": "El servicio de inicio de sesión no está disponible temporalmente; inténtalo más tarde."
 }
