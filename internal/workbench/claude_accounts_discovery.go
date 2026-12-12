@@ -26,8 +26,9 @@ type claudeDetected struct {
 // The panel adds runtime-only fields to the saved account entries.
 type claudePanelAccount struct {
 	claudeAccount
-	Environment *accountEnvironmentView `json:"environment,omitempty"`
-	Notices     []claudeAccountNotice   `json:"notices,omitempty"`
+	AssignedEmail string                  `json:"assignedEmail,omitempty"`
+	Environment   *accountEnvironmentView `json:"environment,omitempty"`
+	Notices       []claudeAccountNotice   `json:"notices,omitempty"`
 }
 
 type claudePanel struct {
@@ -220,6 +221,7 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 		// A malformed team default affects launch of an unpinned account. Keep
 		// the catalog available so an operator can repair the configuration.
 		a.Environment, _ = s.accountSummary(a.claudeAccount)
+		a.AssignedEmail = s.assignedMailboxForContext(ctx, a.ID)
 		if scoped {
 			a.ProxyNodeID = ""
 		}

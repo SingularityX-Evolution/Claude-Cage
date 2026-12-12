@@ -1,8 +1,9 @@
 import { AccountEnvironment } from "./account-environment.jsx";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Globe2, GripVertical, Layers, Pencil, Plus, RefreshCw, SlidersHorizontal, TerminalSquare, Timer, Trash2 } from "lucide-react";
+import { Check, Copy, Globe2, GripVertical, Layers, Pencil, Plus, RefreshCw, SlidersHorizontal, TerminalSquare, Timer, Trash2 } from "lucide-react";
 import { Modal, TerminalView } from "./views";
-import { api } from "./api";
+import { api, writeClipboard } from "./api";
+import { copyTextWithFallback, resolveAccountAssignedEmail } from "./assigned-email.mjs";
 import { InlineSelect } from "./inline-select";
 import crabIcon from "./claude-account-crab.svg";
 import "./claude-accounts.css";
@@ -328,6 +329,37 @@ function AccountRegionForm({ profile, busy, perform, change }) {
   </form>;
 }
 
+export function AssignedEmailRow({ email, onCopy }) {
+  const tr = useTranslation();
+  const [copied, setCopied] = useState(false);
+  const timer = useRef();
+  useEffect(() => () => clearTimeout(timer.current), []);
+  if (!email) return null;
+  const copy = async () => {
+    const ok = onCopy
+      ? await onCopy(email)
+      : await copyTextWithFallback(email, { writeClipboardFn: writeClipboard });
+    if (ok !== false) {
+      clearTimeout(timer.current);
+      setCopied(true);
+      timer.current = setTimeout(() => setCopied(false), 2000);
+    }
+  };
+  return (
+    <div className="claude-assigned-email" role="group" aria-label={tr("分配登录邮箱")}>
+      <div className="claude-assigned-email-main">
+        <span className="claude-assigned-email-label">{tr("分配登录邮箱")}：</span>
+        <code className="claude-assigned-email-value" dir="ltr">{email}</code>
+        <span className="claude-assigned-email-hint">{tr("仅限使用此邮箱登录")}</span>
+      </div>
+      <button type="button" className={`claude-assigned-email-copy${copied ? " is-copied" : ""}`} onClick={copy}>
+        {copied ? <Check size={12} /> : <Copy size={12} />}
+        <span>{copied ? tr("已复制") : tr("复制")}</span>
+      </button>
+    </div>
+  );
+}
+
 function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, cancelDraft, removeAccount, openAccountBrowser, onConfirm }) {
   const tr = useTranslation();
   const [renaming, setRenaming] = useState(false);
@@ -335,7 +367,8 @@ function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reor
   const [label, setLabel] = useState("");
   const [group, setGroup] = useState(profile.handoff_group || "");
   useEffect(() => { setGroup(profile.handoff_group || ""); }, [profile.handoff_group]);
-  const displayName = profile.label || profile.email;
+  const assignedEmail = resolveAccountAssignedEmail(profile);
+  const displayName = profile.label || profile.email || assignedEmail;
   const fromTerminal = profile.source === "default";
   const isDraft = !fromTerminal && !profile.email && ["pending", "signed_out", "duplicate"].includes(profile.status);
   const savedLabel = label.trim() || profile.email;
@@ -421,6 +454,7 @@ function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reor
         <span className="claude-switch-track" aria-hidden="true" />
       </label>
     </div>
+    {assignedEmail && <AssignedEmailRow email={assignedEmail} />}
     <AccountEnvironment environment={profile.environment} />
     <p className="claude-profile-command">
       <span>{tr(profile.name ? "终端" : "账号命令名")}</span>
@@ -446,6 +480,7 @@ function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reor
         <dl className="claude-account-details">
           {!!profile.number && <div><dt>{tr("Cage 编号")}</dt><dd><bdi>{accountNumber(profile.number)}</bdi></dd></div>}
           <div><dt>{tr("Cage ID")}</dt><dd><code dir="ltr">{profile.id}</code></dd></div>
+          {assignedEmail && <div><dt>{tr("分配登录邮箱")}</dt><dd><bdi>{assignedEmail}</bdi></dd></div>}
           <div><dt>{tr("Claude 邮箱")}</dt><dd>{profile.email ? <bdi>{profile.email}</bdi> : "—"}</dd></div>
         </dl>
         {profile.environment && <AccountRegionForm key={profile.environment.timezone + "/" + profile.environment.language}

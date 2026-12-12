@@ -3796,5 +3796,15 @@
   "自动回填并实时同步已分配账号的受管邮件，在内置浏览器中打开官方链接。": "Automatically backfills and syncs managed mail for assigned accounts; open official links in the built-in browser.",
   "最近同步 {0}": "Last synced {0}",
   "暂无邮件副本。历史邮件与新到达的授权邮件会自动同步到此处。": "No mail copies yet. Historical and newly arriving authorized messages sync here automatically.",
-  "邮件原件由受信邮件服务自动回填并实时同步；链接只会在该账号的 Cage 浏览器中打开。": "Originals are automatically backfilled and synced by the trusted mail service; links open only in this account's Cage browser."
+  "邮件原件由受信邮件服务自动回填并实时同步；链接只会在该账号的 Cage 浏览器中打开。": "Originals are automatically backfilled and synced by the trusted mail service; links open only in this account's Cage browser.",
+  "分配登录邮箱": "Assigned login email",
+  "仅限使用此邮箱登录": "Use this email only to sign in",
+  "复制邮箱": "Copy email",
+  "填入输入框": "Paste into field",
+  "请先点击页面中的邮箱输入框，再点此按钮粘贴": "Click the email input on the page first, then click this button to paste",
+  "当前收信邮箱": "Current inbox email",
+  "已复制分配邮箱，可直接按 Cmd+V 粘贴": "Assigned email copied; press Cmd+V to paste",
+  "已将分配邮箱粘贴到当前输入框": "Assigned email pasted into the active field",
+  "粘贴未完成，请先点击页面中的邮箱输入框后重试": "Paste did not complete; click the email input on the page and try again",
+  "复制未完成，请重试": "Copy did not complete; please try again"
 }

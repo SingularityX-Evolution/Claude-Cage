@@ -66,14 +66,31 @@ export const RemoteView = forwardRef(function RemoteView(
   useEffect(() => { input.current?.cancelCopy(); }, [copyScope]);
   useImperativeHandle(ref, () => ({
     focus: () => screenVisible && rfb.current?.focus(),
-    edit: (action) =>
-      screenVisible && input.current?.focused()
-        ? input.current?.edit(action)
-        : false,
+    edit: (action) => {
+      if (!screenVisible || !input.current) return false;
+      if (input.current.focused()) return input.current.edit(action);
+      const activeEl = document.activeElement;
+      const inEditable = Boolean(activeEl?.closest?.("input, textarea, select, [contenteditable='true']"));
+      if (action === "paste" && !inEditable) {
+        rfb.current?.focus();
+        return input.current.edit("paste");
+      }
+      return false;
+    },
     copy: () => screenVisible && input.current?.copy(),
     receiveCopy: (value) => screenVisible && input.current?.receiveCopy(value),
     paste: () => screenVisible && input.current?.readAndPaste(),
     pasteText: (text) => screenVisible && input.current?.paste(text),
+    pasteNativeText: (text) => screenVisible && input.current ? input.current.pasteNative(text) : Promise.resolve(false),
+    syncClipboard: (text) => {
+      if (!screenVisible || !rfb.current) return false;
+      try {
+        rfb.current.clipboardPasteFrom(String(text ?? ""));
+        return true;
+      } catch {
+        return false;
+      }
+    },
     transfer: () =>
       screenVisible && onFallback(input.current?.text() || "", "可在此使用本机复制、粘贴。"),
   }));
@@ -154,6 +171,25 @@ export const RemoteView = forwardRef(function RemoteView(
               if (desktop || current.current.systemClipboard) return client.cagePasteText(text);
               const prepared = preparePaste();
               return client.cageRunInput(() => prepared.send({ text })).finally(() => prepared.dispose());
+            },
+            pasteNativeText: async text => {
+              // Strictly native VNC/X11 clipboard + Ctrl+V keystrokes; never CDP or DOM injection.
+              try {
+                await client.cagePasteText(text);
+                return true;
+              } catch (err) {
+                if (current.current.systemClipboard && window.cageSharedClipboardActive && typeof window.cageSyncClipboard === "function") {
+                  await window.cageSyncClipboard();
+                  await client.cageRunInput(async sendKey => {
+                    await sendKey(0xffe3, "ControlLeft", true);
+                    await sendKey(0x76, "KeyV", true);
+                    await sendKey(0x76, "KeyV", false);
+                    await sendKey(0xffe3, "ControlLeft", false);
+                  });
+                  return true;
+                }
+                throw err;
+              }
             },
             runKeyAction: action => client.cageRunInput(action),
           }, container, {

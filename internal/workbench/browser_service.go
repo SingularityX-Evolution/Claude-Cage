@@ -221,7 +221,7 @@ func (s *Server) browserAction(ctx context.Context, action string, input *browse
 		return nil, err
 	}
 	if action == "tabs" {
-		data, err = s.browserStateForHost(data)
+		data, err = s.browserStateForHostContext(ctx, data)
 	}
 	if len(data) > browserResponseLimit {
 		return nil, errors.New("浏览器响应超出大小限制")

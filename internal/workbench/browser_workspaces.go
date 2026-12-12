@@ -18,6 +18,10 @@ import (
 // use host paths, so an editor's workspace must identify its existing grant.
 // Never infer a host drive or a new grant from an arbitrary guest path.
 func (s *Server) browserStateForHost(body []byte) ([]byte, error) {
+	return s.browserStateForHostContext(context.Background(), body)
+}
+
+func (s *Server) browserStateForHostContext(ctx context.Context, body []byte) ([]byte, error) {
 	var state map[string]json.RawMessage
 	if err := json.Unmarshal(body, &state); err != nil {
 		return nil, errors.New("浏览器状态无效")
@@ -47,41 +51,61 @@ func (s *Server) browserStateForHost(body []byte) ([]byte, error) {
 			}
 		}
 	}
-	if !paths.Windows() {
-		return body, nil
-	}
 	var tabs []map[string]json.RawMessage
-	if err := json.Unmarshal(state["tabs"], &tabs); err != nil {
-		return nil, errors.New("浏览器标签状态无效")
-	}
-	authorized, err := s.projectPaths()
-	if err != nil {
-		return nil, errors.New("无法读取项目列表")
-	}
-	byGuest := make(map[string]string, len(authorized))
-	for _, hostPath := range authorized {
-		byGuest[guestPath(hostPath)] = hostPath
+	hasTabs := len(state["tabs"]) > 0
+	if hasTabs {
+		if err := json.Unmarshal(state["tabs"], &tabs); err != nil {
+			return nil, errors.New("浏览器标签状态无效")
+		}
 	}
 	changed := downloadsChanged
-	for _, tab := range tabs {
-		var kind, workspace string
-		if json.Unmarshal(tab["kind"], &kind) != nil || kind != "editor" || json.Unmarshal(tab["workspace"], &workspace) != nil {
-			continue
+	tabsChanged := false
+	var byGuest map[string]string
+	if paths.Windows() && hasTabs {
+		authorized, err := s.projectPaths()
+		if err != nil {
+			return nil, errors.New("无法读取项目列表")
 		}
-		if hostPath, ok := byGuest[workspace]; ok && hostPath != workspace {
-			tab["workspace"], _ = json.Marshal(hostPath)
-			changed = true
+		byGuest = make(map[string]string, len(authorized))
+		for _, hostPath := range authorized {
+			byGuest[guestPath(hostPath)] = hostPath
 		}
 	}
+	for _, tab := range tabs {
+		if paths.Windows() {
+			var kind, workspace string
+			if json.Unmarshal(tab["kind"], &kind) == nil && kind == "editor" && json.Unmarshal(tab["workspace"], &workspace) == nil {
+				if hostPath, ok := byGuest[workspace]; ok && hostPath != workspace {
+					tab["workspace"], _ = json.Marshal(hostPath)
+					tabsChanged = true
+				}
+			}
+		}
+		var tabID string
+		var isLogin bool
+		_ = json.Unmarshal(tab["id"], &tabID)
+		_ = json.Unmarshal(tab["login"], &isLogin)
+		if accountID := s.resolveBrowserTabAccount(ctx, tabID, isLogin); accountID != "" {
+			if assigned := s.assignedMailboxForContext(ctx, accountID); assigned != "" {
+				tab["accountId"], _ = json.Marshal(accountID)
+				tab["assignedEmail"], _ = json.Marshal(assigned)
+				tabsChanged = true
+			}
+		}
+	}
+	changed = changed || tabsChanged
 	if !changed {
 		return body, nil
 	}
 	if downloadsChanged {
 		state["downloads"], _ = json.Marshal(downloads)
 	}
-	state["tabs"], err = json.Marshal(tabs)
-	if err != nil {
-		return nil, err
+	if tabsChanged {
+		var err error
+		state["tabs"], err = json.Marshal(tabs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return json.Marshal(state)
 }
@@ -105,7 +129,7 @@ func (s *Server) writeBrowserEvents(ctx context.Context, w http.ResponseWriter, 
 		// Named notifications retain their own payload and sequence. Only
 		// ordinary message events contain a browser state snapshot.
 		if bytes.HasPrefix(line, []byte("data: ")) && eventName == "" {
-			mapped, err := s.browserStateForHost(line[len("data: "):])
+			mapped, err := s.browserStateForHostContext(ctx, line[len("data: "):])
 			if err != nil {
 				return err
 			}

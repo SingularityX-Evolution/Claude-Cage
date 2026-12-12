@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Inbox, RefreshCw, ShieldAlert } from "lucide-react";
-import { api } from "./api";
+import { Check, Copy, Inbox, RefreshCw, ShieldAlert } from "lucide-react";
+import { api, writeClipboard } from "./api";
+import { copyTextWithFallback } from "./assigned-email.mjs";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
 import {
   MAIL_POLL_INTERVAL_MS,
@@ -81,8 +82,20 @@ export function MailPanel({ visible = true, onStatus, onOpenTab, onOpenDesktop }
   const [messageError, setMessageError] = useState("");
   const [messageBusy, setMessageBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [copiedMailbox, setCopiedMailbox] = useState("");
+  const copyTimer = useRef();
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
   const accounts = state?.accounts || [];
   const account = accounts.find((item) => item.account_id === selected) || accounts[0];
+  const copyMailbox = async (mailbox) => {
+    const ok = await copyTextWithFallback(mailbox, { writeClipboardFn: writeClipboard });
+    if (ok) {
+      clearTimeout(copyTimer.current);
+      setCopiedMailbox(mailbox);
+      onStatus?.(tr("已复制"));
+      copyTimer.current = setTimeout(() => setCopiedMailbox(""), 2000);
+    }
+  };
 
   useEffect(() => {
     if (!accounts.length) {
@@ -154,6 +167,24 @@ export function MailPanel({ visible = true, onStatus, onOpenTab, onOpenDesktop }
           <RefreshCw size={15} />{tr("检查新邮件")}
         </button>
       </div>
+
+      {account?.mailbox && (
+        <div className="mail-mailbox-pill" role="region" aria-label={tr("当前收信邮箱")}>
+          <div className="mail-mailbox-pill-main">
+            <span className="mail-mailbox-pill-label">{tr("当前收信邮箱")}：</span>
+            <code className="mail-mailbox-pill-value" dir="ltr">{account.mailbox}</code>
+            <span className="mail-mailbox-pill-hint">{tr("仅限使用此邮箱登录")}</span>
+          </div>
+          <button
+            type="button"
+            className={`mail-mailbox-copy${copiedMailbox === account.mailbox ? " is-copied" : ""}`}
+            onClick={() => copyMailbox(account.mailbox)}
+          >
+            {copiedMailbox === account.mailbox ? <Check size={13} /> : <Copy size={13} />}
+            <span>{copiedMailbox === account.mailbox ? tr("已复制") : tr("复制")}</span>
+          </button>
+        </div>
+      )}
 
       {state && !state.configured && (
         <div className="mail-banner">

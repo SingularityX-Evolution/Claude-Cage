@@ -44,6 +44,71 @@
   border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
   color: var(--danger);
 }
+.mail-mailbox-pill {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, var(--paper));
+  font-size: 13px;
+}
+.mail-mailbox-pill-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.mail-mailbox-pill-label {
+  font-weight: 600;
+  color: var(--strong);
+  white-space: nowrap;
+}
+.mail-mailbox-pill-value {
+  font-family: var(--mono);
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  user-select: all;
+  word-break: break-all;
+}
+.mail-mailbox-pill-hint {
+  font-size: 12px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.mail-mailbox-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mail-mailbox-copy:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.mail-mailbox-copy.is-copied {
+  border-color: var(--ok, #1a7f37);
+  color: var(--ok, #1a7f37);
+}
 .mail-layout {
   display: grid;
   grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);

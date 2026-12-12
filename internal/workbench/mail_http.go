@@ -150,6 +150,120 @@ type mailStateView struct {
 	Accounts    []mailAccountState `json:"accounts"`
 }
 
+// assignedMailboxForContext returns the normalized managed email assigned to
+// accountID when the request context is authorized to see it. Never exposes
+// another employee's mailbox or disabled test accounts.
+func (s *Server) assignedMailboxForContext(ctx context.Context, accountID string) string {
+	if !validClaudeID(accountID) {
+		return ""
+	}
+	c := s.mailController()
+	if c == nil || c.identityErr != "" {
+		return ""
+	}
+	if c.realtime && c.testAccounts[accountID] && !c.testEntry {
+		return ""
+	}
+	recipient := strings.TrimSpace(c.identities[accountID])
+	if recipient == "" {
+		return ""
+	}
+	if session, authenticated := ctx.Value(ssoEmployeeKey{}).(ssoSession); authenticated {
+		if session.Subject == "" || !session.EmailVerified || session.Email == "" {
+			return ""
+		}
+		if !session.authorized(accountID) || !sameMailbox(session.mailbox(accountID), recipient) {
+			return ""
+		}
+		if sso := s.ssoService(); sso != nil && sso.identities != nil {
+			identity, ok := sso.identities.find(session.Subject, session.Email, true)
+			if !ok || (identity.Email != "" && !strings.EqualFold(identity.Email, session.Email)) {
+				return ""
+			}
+		}
+	}
+	return strings.ToLower(recipient)
+}
+
+func (s *Server) rememberLoginTab(tabID, accountID string) {
+	if tabID == "" || !validClaudeID(accountID) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loginTabAccounts == nil {
+		s.loginTabAccounts = map[string]string{}
+	}
+	if len(s.loginTabAccounts) >= 64 {
+		clear(s.loginTabAccounts)
+	}
+	s.loginTabAccounts[tabID] = accountID
+}
+
+func (s *Server) loginTabAccount(tabID string) string {
+	if tabID == "" {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loginTabAccounts[tabID]
+}
+
+// resolveBrowserTabAccount resolves the managed Claude account ID associated
+// with a browser tab. Only accounts authorized for ctx are returned.
+func (s *Server) resolveBrowserTabAccount(ctx context.Context, tabID string, isLogin bool) string {
+	if id := s.loginTabAccount(tabID); id != "" {
+		if s.assignedMailboxForContext(ctx, id) != "" {
+			return id
+		}
+		return ""
+	}
+	if !isLogin {
+		return ""
+	}
+	// Fallback 1: active claude-login terminal belonging to an authorized account.
+	var activeID string
+	for _, session := range s.terminals.snapshot() {
+		if session["kind"] != "claude-login" || session["closed"] != false {
+			continue
+		}
+		id, _ := session["claude_account_id"].(string)
+		if id == "" || s.assignedMailboxForContext(ctx, id) == "" {
+			continue
+		}
+		if activeID != "" && activeID != id {
+			activeID = ""
+			break
+		}
+		activeID = id
+	}
+	if activeID != "" {
+		return activeID
+	}
+	// Fallback 2: pending login account or sole authorized managed mailbox in ctx.
+	c := s.mailController()
+	if c == nil || c.identityErr != "" {
+		return ""
+	}
+	s.claudeAccounts.mu.Lock()
+	list, err := s.loadClaudeAccounts()
+	s.claudeAccounts.mu.Unlock()
+	if err == nil && list.PendingLogin != "" && s.assignedMailboxForContext(ctx, list.PendingLogin) != "" {
+		return list.PendingLogin
+	}
+	var soleID string
+	for id := range c.identities {
+		if s.assignedMailboxForContext(ctx, id) == "" {
+			continue
+		}
+		if soleID != "" && soleID != id {
+			return ""
+		}
+		soleID = id
+	}
+	return soleID
+}
+
 func (s *Server) scopedMailAccount(r *http.Request, id string) bool {
 	c := s.mailController()
 	if c.realtime && c.testAccounts[id] && !c.testEntry {
@@ -478,11 +592,13 @@ func (s *Server) mailMessageDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 type mailBrowserTab struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	Login     bool   `json:"login,omitempty"`
-	Incognito bool   `json:"incognito"`
-	Title     string `json:"title,omitempty"`
+	ID            string `json:"id"`
+	Kind          string `json:"kind"`
+	Login         bool   `json:"login,omitempty"`
+	Incognito     bool   `json:"incognito"`
+	Title         string `json:"title,omitempty"`
+	AccountID     string `json:"accountId,omitempty"`
+	AssignedEmail string `json:"assignedEmail,omitempty"`
 }
 
 type mailOpenResult struct {
@@ -595,6 +711,11 @@ func (s *Server) openMailLinkInBrowser(parent context.Context, accountID, link s
 		return nil, errors.New("Cage 浏览器未能打开邮件链接")
 	}
 	tab.Kind = "web"
+	s.rememberLoginTab(tab.ID, account.ID)
+	if assigned := s.assignedMailboxForContext(parent, account.ID); assigned != "" {
+		tab.AccountID = account.ID
+		tab.AssignedEmail = assigned
+	}
 	return &tab, nil
 }
 

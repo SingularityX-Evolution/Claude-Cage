@@ -1554,4 +1554,26 @@ test('remote hover shape updates even without an editable focus and rejects arbi
       f.controller.dispose();
     }
   });
+
+  test("macOS Cmd+V falls back to clipboard paste when shared clipboard sync fails and pasteNative uses native VNC path", async () => {
+    const f = fixture(true, false, {
+      clipboardActive: () => true,
+      syncClipboard: async () => { throw new Error("ws disconnected"); },
+    });
+    const nativePastes = [];
+    f.rfb.pasteNativeText = async (text) => { nativePastes.push(text); return true; };
+    try {
+      const event = f.key("keydown", "v", "KeyV", { metaKey: true });
+      assert.equal(event.defaultPrevented, true);
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(f.pastes, ["中文🙂"]);
+
+      const ok = await f.controller.pasteNative("wang.hao@nadiguamusang.com");
+      assert.equal(ok, true);
+      assert.deepEqual(nativePastes, ["wang.hao@nadiguamusang.com"]);
+    } finally {
+      f.controller.dispose();
+    }
+  });
 }

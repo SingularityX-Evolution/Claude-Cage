@@ -121,6 +121,7 @@ type Server struct {
 	locationError                                    string
 	networkIntentError                               string
 	credentials                                      guestCredentials
+	loginTabAccounts                                 map[string]string
 	desktopFileOwners                                map[string]string
 	terminals                                        terminalManager
 	notifications                                    notificationHub
