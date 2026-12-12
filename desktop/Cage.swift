@@ -546,20 +546,33 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         default: showError(CageLanguage.format("打开工作台失败：内置网页组件未能加载本机工作台（错误代码 {0}）。请点击“重试连接”；仍失败时请保留此错误提示并反馈给维护者。后台任务不会因此自动结束。", String(failure.code)))
         }
     }
+    private func isExpectedWorkbenchURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "http" && url.host?.lowercased() == "localhost" && url.port == expectedPort
+    }
+    private func shouldIgnoreNavigationFailure(_ error: Error, webView: WKWebView) -> Bool {
+        let failure = error as NSError
+        if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return true }
+        if failure.domain == "WebKitErrorDomain" && failure.code == 102 {
+            let failingURL = failure.userInfo["NSErrorFailingURLKey"] as? URL
+            if webView.url != nil || failingURL.map({ !isExpectedWorkbenchURL($0) }) ?? true {
+                CageDiagnostics.record("Ignoring WebKitErrorDomain 102 frame load interruption on non-initial or external navigation")
+                return true
+            }
+        }
+        return false
+    }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
         loading.isHidden = true; retry.isHidden = true; completeUpdateButton.isHidden = true; existingEnvironmentButton.isHidden = true; webView.isHidden = false; window.makeFirstResponder(webView); publishWindowVisibility()
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard webView === self.webView else { return }
-        let failure = error as NSError
-        if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
+        if shouldIgnoreNavigationFailure(error, webView: webView) { return }
         presentNavigationError(error)
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard webView === self.webView else { return }
-        let failure = error as NSError
-        if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
+        if shouldIgnoreNavigationFailure(error, webView: webView) { return }
         presentNavigationError(error)
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -578,19 +591,26 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard webView === self.webView, let url = navigationAction.request.url else { decisionHandler(.cancel); return }
-        if url.scheme == "http", url.host == "localhost", url.port == expectedPort {
+        if isExpectedWorkbenchURL(url) {
             decisionHandler(.allow); return
         }
+        let scheme = url.scheme?.lowercased()
+        if (scheme == "lark" || scheme == "feishu"),
+           let mainURL = webView.url, mainURL.scheme?.lowercased() == "https",
+           CageProfile.isAllowedSSOHost(mainURL.host) {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel); return
+        }
         let isMainFrame = navigationAction.targetFrame?.isMainFrame == true
-        if isMainFrame, url.scheme == "https", url.user == nil, CageProfile.isAllowedSSOHost(url.host) {
+        if isMainFrame, scheme == "https", url.user == nil, CageProfile.isAllowedSSOHost(url.host) {
             decisionHandler(.allow); return
         }
         if !isMainFrame {
             if url.absoluteString == "about:blank" {
                 decisionHandler(.allow); return
             }
-            if let mainURL = webView.url, mainURL.scheme == "https", CageProfile.isAllowedSSOHost(mainURL.host),
-               url.scheme == "https", url.user == nil, CageProfile.isAllowedSSOHost(url.host) {
+            if let mainURL = webView.url, mainURL.scheme?.lowercased() == "https", CageProfile.isAllowedSSOHost(mainURL.host),
+               scheme == "https", url.user == nil, CageProfile.isAllowedSSOHost(url.host) {
                 decisionHandler(.allow); return
             }
         }

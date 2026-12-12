@@ -47,7 +47,7 @@ enum CageProfile {
         guard !host.isEmpty else { return false }
         if let issuer = ssoIssuerHost(), host == issuer { return true }
         if host == "sso.singularity-x.ai" { return true }
-        for domain in ["feishu.cn", "feishu.net", "larksuite.com", "larkoffice.com"] {
+        for domain in ["feishu.cn", "feishu.net", "larksuite.com", "larkoffice.com", "doubao.com"] {
             if host == domain || host.hasSuffix("." + domain) { return true }
         }
         return false
