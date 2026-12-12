@@ -144,6 +144,8 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		var owner claudeAccount
 		if selected != nil {
 			owner = *selected
+		} else if current.PendingDesktop == id {
+			owner = claudeAccount{ID: id, Source: "managed", Environment: current.PendingDesktopEnvironment, ProxyNodeID: current.PendingDesktopProxyNode}
 		}
 		s.claudeAccounts.mu.Unlock()
 		if err != nil {
@@ -198,6 +200,11 @@ case $display in ''|*[!0-9]*) exit 1 ;; esac
 }
 
 func (s *Server) changeAccountDesktop(parent context.Context, instance string, account claudeAccount, action string) error {
+	if action == "start" || action == "browser" {
+		if err := s.resolveAccountEnvironment(&account, false); err != nil {
+			return err
+		}
+	}
 	if s.desktopAction != nil {
 		return s.desktopAction(parent, instance, account, action)
 	}
@@ -214,10 +221,10 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 			scope = "dedicated"
 		}
 		if account.ProxyNodeID != "" {
-			if err = s.ensureAccountNetwork(parent, account.ID, account.ProxyNodeID); err != nil {
+			if err = s.prepareAccountRoute(parent, account); err != nil {
 				return err
 			}
-			if account.BrowserProfile {
+			if account.BrowserProfile && (account.Environment == nil || !account.Environment.RequireProxy) {
 				if err = s.checkAccountBrowserNode(parent, account.ProxyNodeID); err != nil {
 					return err
 				}
@@ -250,8 +257,14 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
 	defer cancel()
 	envPrefix := ""
-	if starting && account.ProxyNodeID != "" {
-		tz, lang := s.accountRegionOverrides(account.ProxyNodeID)
+	if starting && (account.Environment != nil || account.ProxyNodeID != "") {
+		tz, lang := "", ""
+		if e := account.Environment; e != nil {
+			tz, lang = e.Timezone, e.Language
+			envPrefix += "CAGE_ACCOUNT_LOCALE=" + shellescape.Quote(e.locale()) + " "
+		} else {
+			tz, lang = s.accountRegionOverrides(account.ProxyNodeID)
+		}
 		if tz != "" {
 			envPrefix += "CAGE_ACCOUNT_TZ=" + shellescape.Quote(tz) + " "
 		}

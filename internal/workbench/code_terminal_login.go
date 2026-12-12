@@ -35,7 +35,16 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 			existingProfile = true
 		}
 	}
-	login, err := s.createTerminalLocked(terminalRequest{Kind: "claude-login", Workspace: input.Workspace, loginDraft: &draft, requestContext: input.requestContext})
+	var unregistered *claudeAccount
+	if expectedID == "" {
+		env, node, err := s.initialAccountEnvironment("")
+		if err != nil {
+			done()
+			return nil, err
+		}
+		unregistered = &claudeAccount{ID: draft.GuestID, Source: "managed", Environment: env, ProxyNodeID: node}
+	}
+	login, err := s.createTerminalLocked(terminalRequest{Kind: "claude-login", Workspace: input.Workspace, loginDraft: &draft, unregisteredAccount: unregistered, requestContext: input.requestContext})
 	if err != nil {
 		done()
 		return nil, err
@@ -64,7 +73,7 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 		login.mu.Unlock()
 		check, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		selected, err := s.verifiedCodeAccount(check, draft.GuestID, expectedID)
+		selected, err := s.verifyCodeLogin(check, draft.GuestID, expectedID, unregistered)
 		if selected.ID == "" && !existingProfile {
 			s.discardUnusedClaudeProfile(ctx, draft.GuestID)
 		}

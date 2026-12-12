@@ -223,3 +223,59 @@ test("a signed-in Claude homepage can resume its own Code authorization in the s
   await browser.finish(id);
   await assert.rejects(browser.resumeAuthorization("tab-1", async () => "original"));
 });
+
+test("simultaneous routed logins get separate loopback listeners and bypass local callbacks", async t => {
+  const contexts = [];
+  const browser = new LoginBrowser(async (method, params) => {
+    if (method === "Target.createBrowserContext") {
+      contexts.push(params);
+      return { browserContextId: String(contexts.length) };
+    }
+    if (method === "Target.createTarget") return { targetId: "tab-" + params.browserContextId };
+  });
+  t.after(() => browser.shutdown());
+  await Promise.all(["a".repeat(24), "b".repeat(24)].map(id =>
+    browser.open(id, "https://claude.ai/login", async tab => tab.targetId, { account: id, route: id })
+  ));
+  assert.equal(contexts.length, 2);
+  assert.notEqual(contexts[0].proxyServer, contexts[1].proxyServer);
+  for (const { proxyServer, proxyBypassList } of contexts) {
+    const listener = new URL(proxyServer);
+    assert.equal(listener.hostname, "127.0.0.1");
+    assert.equal(listener.protocol, "socks5:");
+    assert.deepEqual(proxyBypassList.split(";"), ["127.0.0.1", "localhost", "[::1]"]);
+  }
+});
+
+test("account login requests use their selected language before navigation", async t => {
+  const calls = [];
+  let next = 0;
+  const browser = new LoginBrowser(async (method, params, sessionId) => {
+    calls.push({ method, params, sessionId });
+    if (method === "Target.createBrowserContext") return { browserContextId: String(++next) };
+    if (method === "Target.createTarget") return { targetId: "tab-" + params.browserContextId };
+  });
+  t.after(() => browser.shutdown());
+  const open = (id, language) => browser.open(id, "https://claude.ai/login", async tab => tab.targetId, { account: id, language });
+  const results = await Promise.all([open("a".repeat(24), "en-us"), open("b".repeat(24), "es-419")]);
+  for (const [index, language] of ["en-US", "es-419"].entries()) {
+    const session = calls.filter(call => call.sessionId === results[index].id);
+    assert.deepEqual(session.map(call => call.method), ["Network.enable", "Network.setExtraHTTPHeaders", "Page.navigate"]);
+    assert.deepEqual(session[1].params.headers, { "Accept-Language": language });
+  }
+  for (const language of ["", undefined]) {
+    const { id } = await open("c".repeat(24), language);
+    assert.deepEqual(calls.filter(call => call.sessionId === id).map(call => call.method), ["Page.navigate"]);
+  }
+});
+
+test("invalid login languages fail validation before any browser commands", async () => {
+  const browser = new LoginBrowser(() => assert.fail("unexpected browser command"));
+  const account = "a".repeat(24);
+  for (const language of ["en-12", "en\r\nOther: value", " en-US", "en-US ", "--lang", "iw-IL"]) {
+    await assert.rejects(
+      browser.open(account, "https://claude.ai/login", () => {}, { account, language }),
+      { name: "Error", message: "Invalid account language" },
+    );
+  }
+});

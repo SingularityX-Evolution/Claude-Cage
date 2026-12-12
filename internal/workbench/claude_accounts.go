@@ -24,29 +24,30 @@ var errClaudeNeedsLogin = errors.New("所选 Claude 账号需要重新登录")
 // A profile ID selects a guest CLI configuration directory. Only public status
 // fields enter this registry; the official CLI owns authentication in the VM.
 type claudeAccount struct {
-	BrowserProfile          bool         `json:"browser_profile,omitempty"`
-	DesktopInstanceID       string       `json:"desktop_instance_id,omitempty"`
-	DesktopStatus           string       `json:"desktop_status,omitempty"`
-	CodeUnlinked            bool         `json:"code_unlinked,omitempty"`
-	ProxyNodeID             string       `json:"proxy_node_id,omitempty"`
-	DesktopDedicatedNetwork bool         `json:"desktop_dedicated_network,omitempty"`
-	Number                  uint32       `json:"number"`
-	ID                      string       `json:"id"`
-	Name                    string       `json:"name"`
-	Label                   string       `json:"label"`
-	Source                  string       `json:"source"`
-	ProfileID               string       `json:"profile_id,omitempty"`
-	Enabled                 bool         `json:"enabled"`
-	Status                  string       `json:"status"`
-	Email                   string       `json:"email,omitempty"`
-	Organization            string       `json:"organization,omitempty"`
-	Plan                    string       `json:"plan,omitempty"`
-	HandoffGroup            string       `json:"handoff_group,omitempty"`
-	Quota                   *claudeQuota `json:"quota,omitempty"`
-	CheckedAt               int64        `json:"checked_at,omitempty"`
-	UsageStatus             string       `json:"usage_status,omitempty"`
-	UsageCheckedAt          int64        `json:"usage_checked_at,omitempty"`
-	UsageChecking           bool         `json:"usage_checking,omitempty"`
+	Environment             *accountEnvironment `json:"environment,omitempty"`
+	BrowserProfile          bool                `json:"browser_profile,omitempty"`
+	DesktopInstanceID       string              `json:"desktop_instance_id,omitempty"`
+	DesktopStatus           string              `json:"desktop_status,omitempty"`
+	CodeUnlinked            bool                `json:"code_unlinked,omitempty"`
+	ProxyNodeID             string              `json:"proxy_node_id,omitempty"`
+	DesktopDedicatedNetwork bool                `json:"desktop_dedicated_network,omitempty"`
+	Number                  uint32              `json:"number"`
+	ID                      string              `json:"id"`
+	Name                    string              `json:"name"`
+	Label                   string              `json:"label"`
+	Source                  string              `json:"source"`
+	ProfileID               string              `json:"profile_id,omitempty"`
+	Enabled                 bool                `json:"enabled"`
+	Status                  string              `json:"status"`
+	Email                   string              `json:"email,omitempty"`
+	Organization            string              `json:"organization,omitempty"`
+	Plan                    string              `json:"plan,omitempty"`
+	HandoffGroup            string              `json:"handoff_group,omitempty"`
+	Quota                   *claudeQuota        `json:"quota,omitempty"`
+	CheckedAt               int64               `json:"checked_at,omitempty"`
+	UsageStatus             string              `json:"usage_status,omitempty"`
+	UsageCheckedAt          int64               `json:"usage_checked_at,omitempty"`
+	UsageChecking           bool                `json:"usage_checking,omitempty"`
 }
 
 type claudeQuota struct {
@@ -77,17 +78,20 @@ type restoredDefaultDesktop struct {
 }
 
 type claudeAccountList struct {
-	RestoredDefault       *restoredDefaultDesktop `json:"restored_default,omitempty"`
-	DefaultDesktopRemoved bool                    `json:"default_desktop_removed,omitempty"`
-	PendingDesktop        string                  `json:"pending_desktop,omitempty"`
-	DesktopRedirects      map[string]string       `json:"desktop_redirects,omitempty"`
-	DesktopLabels         map[string]string       `json:"desktop_labels,omitempty"`
-	DismissedDefaults     []string                `json:"dismissed_defaults,omitempty"`
-	PendingProxyNode      string                  `json:"pending_proxy_node,omitempty"`
-	LastNumber            uint32                  `json:"last_number,omitempty"`
-	Accounts              []claudeAccount         `json:"accounts"`
-	PendingLogin          string                  `json:"pending_login,omitempty"`
-	Scheduling            claudeScheduling        `json:"scheduling"`
+	PendingDesktopEnvironment *accountEnvironment     `json:"pending_desktop_environment,omitempty"`
+	PendingDesktopProxyNode   string                  `json:"pending_desktop_proxy_node,omitempty"`
+	PendingEnvironment        *accountEnvironment     `json:"pending_environment,omitempty"`
+	RestoredDefault           *restoredDefaultDesktop `json:"restored_default,omitempty"`
+	DefaultDesktopRemoved     bool                    `json:"default_desktop_removed,omitempty"`
+	PendingDesktop            string                  `json:"pending_desktop,omitempty"`
+	DesktopRedirects          map[string]string       `json:"desktop_redirects,omitempty"`
+	DesktopLabels             map[string]string       `json:"desktop_labels,omitempty"`
+	DismissedDefaults         []string                `json:"dismissed_defaults,omitempty"`
+	PendingProxyNode          string                  `json:"pending_proxy_node,omitempty"`
+	LastNumber                uint32                  `json:"last_number,omitempty"`
+	Accounts                  []claudeAccount         `json:"accounts"`
+	PendingLogin              string                  `json:"pending_login,omitempty"`
+	Scheduling                claudeScheduling        `json:"scheduling"`
 }
 
 type claudeScheduling struct {
@@ -199,6 +203,11 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 			a.Status = "signed_out"
 			a.UsageStatus, a.UsageCheckedAt = "", 0
 		}
+		if a.Environment != nil {
+			if err := a.Environment.validate(a.ProxyNodeID); err != nil {
+				return list, err
+			}
+		}
 		ids[a.ID] = true
 		if a.Source == "managed" {
 			if profiles[a.guestID()] {
@@ -215,12 +224,24 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 			return list, errors.New("Claude 账号文件含无效的已移除记录，请从备份恢复")
 		}
 	}
+	for _, draft := range []struct {
+		env  *accountEnvironment
+		node string
+	}{{list.PendingDesktopEnvironment, list.PendingDesktopProxyNode}, {list.PendingEnvironment, list.PendingProxyNode}} {
+		if draft.env != nil {
+			if err := draft.env.validate(draft.node); err != nil {
+				return list, err
+			}
+		}
+	}
 	if err := list.validateDesktopBindings(); err != nil {
 		return list, err
 	}
 	// Assign legacy records in their saved order before a caller can reorder them.
-	err = list.prepareCLIAccounts()
-	return list, err
+	if err = list.prepareCLIAccounts(); err != nil {
+		return list, err
+	}
+	return list, nil
 }
 
 func (list *claudeAccountList) assignNumbers() error {
@@ -248,6 +269,14 @@ func (list *claudeAccountList) assignNumbers() error {
 }
 
 func (s *Server) saveClaudeAccounts(list claudeAccountList) error {
+	if list.PendingLogin == "" {
+		list.PendingEnvironment = nil
+		list.PendingProxyNode = ""
+	}
+	if list.PendingDesktop == "" {
+		list.PendingDesktopEnvironment = nil
+		list.PendingDesktopProxyNode = ""
+	}
 	if err := list.prepareCLIAccounts(); err != nil {
 		return err
 	}
@@ -483,7 +512,12 @@ func (s *Server) selectClaudeAccount(requestedID string, login bool, workspace s
 		if requestedID == "" {
 			if list.PendingLogin == "" {
 				list.PendingLogin = randomToken()[:24]
-				err = s.saveClaudeAccounts(list)
+			}
+			if list.PendingEnvironment == nil {
+				list.PendingEnvironment, list.PendingProxyNode, err = s.initialAccountEnvironment(list.PendingProxyNode)
+				if err == nil {
+					err = s.saveClaudeAccounts(list)
+				}
 			}
 			requestedID = list.PendingLogin
 		} else if a := list.find(requestedID); a == nil || a.Source != "managed" {

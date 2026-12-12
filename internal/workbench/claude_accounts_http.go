@@ -29,17 +29,18 @@ func (e *accountProbeError) Unwrap() error { return e.cause }
 var errClaudeAccessLost = errors.New("Cage 已锁定，请先解锁")
 
 type claudeAccountInput struct {
-	ProxyNodeID             *string           `json:"proxy_node_id,omitempty"`
-	DesktopDedicatedNetwork *bool             `json:"desktop_dedicated_network,omitempty"`
-	Action                  string            `json:"action"`
-	Identity                string            `json:"identity"`
-	ID                      string            `json:"id"`
-	Name                    *string           `json:"name,omitempty"`
-	Label                   string            `json:"label"`
-	Enabled                 *bool             `json:"enabled"`
-	HandoffGroup            *string           `json:"handoff_group"`
-	Scheduling              *claudeScheduling `json:"scheduling"`
-	Order                   []string          `json:"order"`
+	Environment             *accountEnvironmentPatch `json:"environment,omitempty"`
+	ProxyNodeID             *string                  `json:"proxy_node_id,omitempty"`
+	DesktopDedicatedNetwork *bool                    `json:"desktop_dedicated_network,omitempty"`
+	Action                  string                   `json:"action"`
+	Identity                string                   `json:"identity"`
+	ID                      string                   `json:"id"`
+	Name                    *string                  `json:"name,omitempty"`
+	Label                   string                   `json:"label"`
+	Enabled                 *bool                    `json:"enabled"`
+	HandoffGroup            *string                  `json:"handoff_group"`
+	Scheduling              *claudeScheduling        `json:"scheduling"`
+	Order                   []string                 `json:"order"`
 }
 
 func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +97,7 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	case "refresh", "refresh_default":
 		err = s.refreshClaudeUsage(r.Context(), input)
 	case "update", "scheduling":
-		if input.ProxyNodeID != nil {
+		if input.ProxyNodeID != nil || input.Environment != nil {
 			s.op.Lock()
 			defer s.op.Unlock()
 		}
@@ -151,6 +152,9 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 			}
 		} else if err == nil {
 			err = list.change(input)
+			if err == nil && input.Environment != nil {
+				err = s.updateAccountEnvironment(&list, input)
+			}
 			if err == nil && input.ProxyNodeID != nil {
 				err = s.setAccountNode(&list, input)
 			}
@@ -625,6 +629,12 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 						// Keep the identity and terminal labels stable while future
 						// sessions use this independently authenticated directory.
 						existing.Source, existing.ProfileID = "managed", id
+						if existing.Environment == nil && existing.ProxyNodeID == "" && !existing.DesktopDedicatedNetwork {
+							existing.Environment, existing.ProxyNodeID = list.PendingEnvironment, list.PendingProxyNode
+						}
+						if err = s.resolveAccountEnvironment(existing, true); err != nil {
+							return
+						}
 						err = list.observe(existing.ID, reading, time.Now())
 						notice = "已为已有账号绑定独立登录，保留原备注和参与设置"
 					} else {
@@ -648,7 +658,10 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 						}
 					}
 				} else {
-					list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email(), ProxyNodeID: list.PendingProxyNode})
+					list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email(), Environment: list.PendingEnvironment, ProxyNodeID: list.PendingProxyNode})
+					if err = s.resolveAccountEnvironment(list.find(id), true); err != nil {
+						return
+					}
 					list.undismissDefault(reading.subject())
 					err = list.observe(id, reading, time.Now())
 					notice = "已保存 Claude 账号，可在创建实例时选择"
@@ -667,9 +680,15 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 				}
 			}
 		} else if a := list.find(id); a != nil && a.BrowserProfile {
+			wasDraft := a.browserDraft()
 			err = list.observe(id, reading, time.Now())
 			switch a.Status {
 			case "ready":
+				if wasDraft && err == nil {
+					if err = s.resolveAccountEnvironment(a, false); err != nil {
+						return
+					}
+				}
 				a.CodeUnlinked = false
 				list.undismissDefault(reading.subject())
 				if finished {

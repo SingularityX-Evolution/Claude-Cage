@@ -282,6 +282,7 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--disable-blink-features=AutomationControlled",
 		"--lang=ja-JP",
+		"--proxy-bypass-list=127.0.0.1;localhost;[::1]",
 		"--user-data-dir=" + filepath.Join(runtimeDir, "login-"),
 	} {
 		if !strings.Contains(joined, want) {

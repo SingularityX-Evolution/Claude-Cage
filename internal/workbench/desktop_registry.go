@@ -286,6 +286,9 @@ func (s *Server) newAccountDesktop(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	entry, err := list.createDesktop(input.AccountID)
+	if err == nil && input.AccountID == "" && list.PendingDesktopEnvironment == nil {
+		list.PendingDesktopEnvironment, list.PendingDesktopProxyNode, err = s.initialAccountEnvironment(list.PendingDesktopProxyNode)
+	}
 	if err == nil {
 		err = s.saveClaudeAccounts(list)
 	}
@@ -494,12 +497,17 @@ func (list *claudeAccountList) bindDesktop(id string, observation claudeGuestSna
 		owner.DesktopInstanceID = ""
 		owner.DesktopStatus = ""
 	}
-	if list.PendingDesktop == id {
+	pending := list.PendingDesktop == id
+	if pending {
 		list.PendingDesktop = ""
 	}
 	existing := list.bySubject(subject)
 	existingCodeProfile := id == "default" && existing != nil && validClaudeID(existing.guestID())
 	target := list.accountForDesktopLogin(existing, observation)
+	if pending && existing == nil {
+		target.Environment = list.PendingDesktopEnvironment
+		target.ProxyNodeID = list.PendingDesktopProxyNode
+	}
 	dest := target.DesktopInstanceID
 	if dest != "" && dest != id {
 		if list.DesktopRedirects == nil {
@@ -519,6 +527,26 @@ func (list *claudeAccountList) bindDesktop(id string, observation claudeGuestSna
 	target.DesktopStatus = "ready"
 	// The default Desktop needs a new process to read the existing Code profile.
 	return true, id, owner != nil || target.ProxyNodeID != "" || existingCodeProfile
+}
+
+func (s *Server) bindDesktopLogin(list *claudeAccountList, id string, identity claudeGuestSnapshot) (bool, string, bool, error) {
+	count := len(list.Accounts)
+	owner := list.desktopOwner(id)
+	wasDraft := owner != nil && owner.browserDraft()
+	changed, dest, restart := list.bindDesktop(id, identity)
+	created := len(list.Accounts) > count
+	if created {
+		owner = &list.Accounts[count]
+	} else if !wasDraft || owner.browserDraft() {
+		return changed, dest, restart, nil
+	}
+	if owner.Environment == nil {
+		if err := s.resolveAccountEnvironment(owner, created); err != nil {
+			return false, id, false, err
+		}
+		restart = true
+	}
+	return changed, dest, restart, nil
 }
 
 func (list *claudeAccountList) accountForDesktopLogin(target *claudeAccount, observation claudeGuestSnapshot) *claudeAccount {
@@ -583,7 +611,11 @@ func (s *Server) reconcileDesktops(ctx context.Context, observed map[string]desk
 			}
 			continue
 		}
-		changed, dest, restart := list.bindDesktop(id, *v.Identity)
+		changed, dest, restart, err := s.bindDesktopLogin(&list, id, *v.Identity)
+		if err != nil {
+			m.mu.Unlock()
+			return err
+		}
 		if !changed {
 			m.mu.Unlock()
 			continue
@@ -722,10 +754,16 @@ func (s *Server) defaultDesktopScope(ctx context.Context) (string, error) {
 	if account == nil {
 		return "sudo rm -f -- " + override + " " + marker + "\n", nil
 	}
+	if err := s.resolveAccountEnvironment(account, false); err != nil {
+		return "", err
+	}
 	mode := "shared"
 	config := "[Service]\nBindReadOnlyPaths=" + marker + ":/run/desktop-session/account-scope\n"
+	if e := account.Environment; e != nil {
+		config += "Environment=account_tz=" + e.Timezone + " account_language=" + e.Language + " account_locale=" + e.locale() + "\n"
+	}
 	if account.ProxyNodeID != "" {
-		if err := s.ensureAccountNetwork(ctx, account.ID, account.ProxyNodeID); err != nil {
+		if err := s.prepareAccountRoute(ctx, *account); err != nil {
 			return "", err
 		}
 		mode = "node"

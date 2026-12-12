@@ -140,6 +140,10 @@ func (s *Server) ssoAllowAccountMutation(w http.ResponseWriter, r *http.Request,
 	if !scoped {
 		return true
 	}
+	if input.Environment != nil || input.ProxyNodeID != nil || input.DesktopDedicatedNetwork != nil {
+		employeeDenied(w)
+		return false
+	}
 	switch input.Action {
 	case "usage_panel":
 		return true

@@ -37,7 +37,7 @@ async function accountProxy(route) {
     server.listen(0, "127.0.0.1", resolve);
   });
   return {
-    options: { proxyServer: "socks5://127.0.0.1:" + server.address().port, proxyBypassList: "<-loopback>" },
+    options: { proxyServer: "socks5://127.0.0.1:" + server.address().port, proxyBypassList: "127.0.0.1;localhost;[::1]" },
     close() { server.close(); for (const socket of sockets) socket.destroy(); },
   };
 }
@@ -49,6 +49,19 @@ const cdpMethodPattern = /\b(Target|Page|Browser|Storage|Runtime|Emulation|Input
 export function formatCDPDiagnostic(error) {
   const message = String(error?.message || error || "unknown error");
   return message.replace(cdpMethodPattern, "$1/$2");
+}
+
+function canonicalLoginLanguage(value) {
+  if (value === undefined || value === "") return;
+  if (typeof value === "string" && value.length <= 63 && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(value)) {
+    try {
+      const [canonical] = Intl.getCanonicalLocales(value);
+      if (canonical.toLowerCase() === value.toLowerCase()) return canonical;
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+    }
+  }
+  throw new Error("Invalid account language");
 }
 
 // A login controls only its own targets. Even in a regular profile, redirects
@@ -86,7 +99,7 @@ export class LoginBrowser {
     return { ...raw, login: true, resumeAuthorization, incognito: entry?.private ?? previous?.incognito, url: origin, title: "账号授权" };
   }
 
-  async open(login, address, activate, { private: privateLogin = true, route, account, external = false } = {}) {
+  async open(login, address, activate, { private: privateLogin = true, route, account, language, external = false } = {}) {
     if (typeof login !== "string" || !/^[a-f0-9-]{16,64}$/.test(login)) throw new Error("登录任务无效");
     const url = new URL(address);
     if (url.protocol !== "https:" || url.username || url.password || url.port ||
@@ -96,6 +109,7 @@ export class LoginBrowser {
     const key = account || route;
     if (key && !/^[a-f0-9]{24}$/.test(key)) throw new Error("授权账号无效");
     if (route && !/^[a-f0-9]{24}$/.test(route)) throw new Error("账号出口无效");
+    const preferredLanguage = key && canonicalLoginLanguage(language);
     let stage = "finish-previous";
     let profile, proxy, createdProfile = false;
     const profileKey = key ? (route || "shared") + ":" + key : "";
@@ -138,6 +152,11 @@ export class LoginBrowser {
       this.targets.set(targetId, entry);
       stage = "activate-target";
       const sessionId = await activate({ targetId, ...context, type: "page", url: url.href });
+      if (preferredLanguage) {
+        stage = "account-language";
+        await this.cdp("Network.enable", {}, sessionId, this.commandTimeout);
+        await this.cdp("Network.setExtraHTTPHeaders", { headers: { "Accept-Language": preferredLanguage } }, sessionId, this.commandTimeout);
+      }
       stage = "navigate";
       await this.navigate(url.href, sessionId);
       return { id: targetId, incognito: privateLogin };

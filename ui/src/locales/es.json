@@ -3785,5 +3785,6 @@
   "该员工尚未分配 Claude 账号或收件邮箱，请联系管理员。": "Este empleado aún no tiene cuentas de Claude ni buzones asignados; contacta con el administrador.",
   "登录请求已失效，请重新登录。": "La solicitud de inicio de sesión ha caducado; vuelve a iniciar sesión.",
   "登录未获得授权。": "El inicio de sesión no está autorizado.",
-  "登录服务暂时不可用，请稍后重试。": "El servicio de inicio de sesión no está disponible temporalmente; inténtalo más tarde."
+  "登录服务暂时不可用，请稍后重试。": "El servicio de inicio de sesión no está disponible temporalmente; inténtalo más tarde.",
+  "时区 {0} · 语言 {1} · 代理 {2}": "Zona horaria {0} · Idioma {1} · Proxy {2}"
 }

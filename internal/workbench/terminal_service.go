@@ -27,18 +27,19 @@ var (
 )
 
 type terminalRequest struct {
-	programStatusID string
-	BackgroundLogin bool    `json:"background_login,omitempty"`
-	LoginProxyNode  *string `json:"login_proxy_node,omitempty"`
-	Workspace       string  `json:"workspace"`
-	Kind            string  `json:"kind"`
-	ClaudeAccountID string  `json:"claude_account_id"`
-	AutoHandoff     *bool   `json:"auto_handoff,omitempty"`
-	loginDraft      *claudeSelection
-	afterLogin      *terminalSession
-	sharedID        string
-	requestContext  context.Context
-	hostInput       bool
+	programStatusID     string
+	BackgroundLogin     bool    `json:"background_login,omitempty"`
+	LoginProxyNode      *string `json:"login_proxy_node,omitempty"`
+	Workspace           string  `json:"workspace"`
+	Kind                string  `json:"kind"`
+	ClaudeAccountID     string  `json:"claude_account_id"`
+	AutoHandoff         *bool   `json:"auto_handoff,omitempty"`
+	unregisteredAccount *claudeAccount
+	loginDraft          *claudeSelection
+	afterLogin          *terminalSession
+	sharedID            string
+	requestContext      context.Context
+	hostInput           bool
 }
 
 // terminalManager owns host PTYs; subscriptions only borrow their output. The
@@ -97,6 +98,7 @@ func (m *terminalManager) startReplacing(input terminalRequest, cmd *exec.Cmd, w
 	session.kind, session.claudeAccountID, session.physicalProfile = kind, selection.ID, selection.GuestID
 	if kind == "claude-login" {
 		session.loginGuestID = selection.GuestID
+		session.unregisteredAccount = input.unregisteredAccount
 	}
 	if selection.GuestID == "default" {
 		session.claudeAccountSource = "default"
@@ -516,6 +518,11 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 	}
 	if selection.ID != "" {
 		script, err = s.routeAccountCommand(s.lifetimeContext(), selection.ID, script)
+		if err != nil {
+			return nil, err
+		}
+	} else if input.unregisteredAccount != nil {
+		script, err = s.routeAccountLaunch(s.lifetimeContext(), *input.unregisteredAccount, script)
 		if err != nil {
 			return nil, err
 		}

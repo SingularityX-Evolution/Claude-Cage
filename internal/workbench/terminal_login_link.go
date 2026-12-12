@@ -72,6 +72,9 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	if terminal.unregisteredAccount != nil {
+		a = *terminal.unregisteredAccount
+	}
 	if e, scoped := scopedEmployee(r.Context()); scoped && (!e.authorized(a.ID) || !a.BrowserProfile) {
 		employeeDenied(w)
 		return
@@ -101,9 +104,12 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 	open := map[string]any{"login": login, "url": input.URL, "private": !reuse}
 	if a.Source != "" {
 		open["account"] = a.ID
+		if a.Environment != nil {
+			open["language"] = a.Environment.Language
+		}
 	}
 	if a.ProxyNodeID != "" {
-		if err := s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID); err != nil {
+		if err := s.prepareAccountRoute(ctx, a); err != nil {
 			requestError(w, err)
 			return
 		}

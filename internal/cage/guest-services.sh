@@ -90,6 +90,10 @@ if [ "${PULSE_SERVER:-}" = unix:/run/audio-output/native ]; then
   unset PULSE_SERVER
 fi
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY FTP_PROXY NO_PROXY http_proxy https_proxy all_proxy ftp_proxy no_proxy
+if [ -n "${WORKBENCH_ACCOUNT_TIMEZONE:-}" ] && [ -n "${WORKBENCH_ACCOUNT_LOCALE:-}" ]; then
+  export TZ="$WORKBENCH_ACCOUNT_TIMEZONE" LANG="$WORKBENCH_ACCOUNT_LOCALE" LC_ALL="$WORKBENCH_ACCOUNT_LOCALE"
+  export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
+fi
 # Keep a browser opener handed down by the launcher.
 if [ -z "${BROWSER:-}" ]; then
   export BROWSER=/usr/local/bin/xdg-open

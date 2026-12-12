@@ -33,6 +33,7 @@ type terminalSession struct {
 	workspace             string
 	kind, claudeAccountID string
 	loginGuestID          string
+	unregisteredAccount   *claudeAccount
 	physicalProfile       string
 	loginRequested        time.Time
 	loginPrefix           int

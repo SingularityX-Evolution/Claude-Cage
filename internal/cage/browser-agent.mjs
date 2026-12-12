@@ -977,7 +977,7 @@ const server = http.createServer(async (req, res) => {
             targets.set(tab.targetId, loginBrowser.tab(tab));
             await activate(tab.targetId, true);
             return session(tab.targetId);
-          }, { private: privateLogin, route: input.route, account: input.account, external });
+          }, { private: privateLogin, route: input.route, account: input.account, language: input.language, external });
         } finally {
           openingTargets--;
         }

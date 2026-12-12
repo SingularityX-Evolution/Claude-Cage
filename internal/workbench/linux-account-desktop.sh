@@ -128,6 +128,10 @@ fi
 if [[ "${CAGE_ACCOUNT_LANGUAGE:-}" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$ ]]; then
   props+=("--property=Environment=account_language=${CAGE_ACCOUNT_LANGUAGE}")
 fi
+if [[ -n "${CAGE_ACCOUNT_LOCALE:-}" ]]; then
+  [[ $CAGE_ACCOUNT_LOCALE =~ ^[A-Za-z]{2,3}_[A-Za-z0-9]{2,3}\.UTF-8$ ]] || exit 2
+  props+=("--property=Environment=account_locale=$CAGE_ACCOUNT_LOCALE")
+fi
 program=$(mktemp "$base/session.XXXXXX")
 trap 'rm -f -- "$program"' EXIT
 cat >"$program" <<'SESSION'
@@ -252,6 +256,12 @@ xauth -f "$XAUTHORITY" add "$DISPLAY" . "$cookie"
 # The environment file's values win over the unit's own Environment=, so the
 # account's region arrives under other names and is applied here.
 if [[ -n "${account_tz:-}" ]]; then export TZ=$account_tz; fi
+if [[ -n "${account_locale:-}" ]]; then
+  export LANG=$account_locale LC_ALL=$account_locale LANGUAGE=${account_language//-/_}
+  unset HTTP_PROXY HTTPS_PROXY ALL_PROXY FTP_PROXY http_proxy https_proxy all_proxy ftp_proxy
+  export WORKBENCH_ACCOUNT_TIMEZONE=$account_tz WORKBENCH_ACCOUNT_LOCALE=$account_locale
+  export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
+fi
 browser_lang="${account_language:-}"
 if [[ -z "$browser_lang" && -r /etc/workbench/browser.env ]]; then
   browser_lang=$(sed -n 's/^BROWSER_LANG=//p' /etc/workbench/browser.env | head -n1)
