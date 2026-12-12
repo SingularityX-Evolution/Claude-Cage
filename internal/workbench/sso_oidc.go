@@ -89,7 +89,7 @@ type ssoOIDC struct {
 func newSSOOIDC(config ssoConfig) *ssoOIDC {
 	return &ssoOIDC{
 		config: config,
-		client: &http.Client{Timeout: ssoHTTPTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		client: &http.Client{Transport: serviceHTTPTransport, Timeout: ssoHTTPTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		now:    time.Now,
 	}
 }
