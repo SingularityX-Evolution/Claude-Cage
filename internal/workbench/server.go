@@ -92,6 +92,7 @@ type Server struct {
 	mailMu                                           sync.Mutex
 	mailCtl                                          *mailController
 	mailLinkOpen                                     func(context.Context, claudeAccount, string) error
+	ssoAccountMu                                     sync.Mutex
 	ssoMu                                            sync.Mutex
 	ssoCtl                                           *ssoService
 	envLookup                                        func(string) (string, bool)
@@ -291,6 +292,11 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 			return err
 		}
 		defer s.account.lock()
+		if svc := s.ssoService(); svc.config.enabled && svc.configErr == "" && svc.identityErr == "" {
+			if err := s.ensureSSOAccountUnlocked(); err != nil && !errors.Is(err, errSSOMigrationRequired) {
+				return err
+			}
+		}
 		defer func() { returned = errors.Join(returned, s.closeService()) }()
 		if b, e := os.ReadFile(filepath.Join(profile, "workbench.json")); e == nil {
 			// Existing profiles without this field used manual language settings.
@@ -508,7 +514,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/vault", s.vaultList)
 	mux.HandleFunc("POST /api/vault", s.vaultMutation)
 	mux.HandleFunc("POST /api/vault/browser", s.vaultBrowser)
-	mux.HandleFunc("GET /api/account", s.accountStatus)
+	employeeRoute("GET /api/account", s.accountStatus)
 	mux.HandleFunc("POST /api/account/{action}", s.accountAction)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("GET /api/host-tools", s.getHostTools)
@@ -770,6 +776,12 @@ func (s *Server) handler() http.Handler {
 		r = r.WithContext(ctx)
 		accountRoute := r.URL.Path == "/api/account" || strings.HasPrefix(r.URL.Path, "/api/account/")
 		bootstrapRoute := r.URL.Path == "/api/session" || r.URL.Path == "/api/launch" || r.URL.Path == "/api/handoff" || r.URL.Path == "/api/remote/manifest" || isSSOBootstrapPath(r.URL.Path)
+		if ssoEnabled && s.account != nil && !bootstrapRoute {
+			if err := s.ensureSSOAccountUnlocked(); err != nil && !errors.Is(err, errSSOMigrationRequired) {
+				http.Error(w, "无法载入 SSO 工作区密钥", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		trustedDesktop := s.hasTrustedView(r)
 		phoneRoom := s.pairedPhoneRoom(r)
 		if strings.HasPrefix(r.URL.Path, "/api/") && !accountRoute && !bootstrapRoute && !strings.HasPrefix(r.URL.Path, "/api/diagnostics") && !(r.Method == "GET" && r.URL.Path == "/api/appearance") {
@@ -797,7 +809,7 @@ func (s *Server) handler() http.Handler {
 			}
 			r = r.WithContext(ctx)
 		}
-		if !ssoEnabled {
+		if !ssoEnabled || r.Context().Value(accountEpochKey{}) != nil {
 			defer interruptHTTPOnCancel(w, r)()
 		}
 		response := &diagnosticResponse{ResponseWriter: w}

@@ -47,6 +47,7 @@ type localAccount struct {
 	mu             sync.Mutex
 	path           string
 	record         *accountRecord
+	ssoKeyReady    bool
 	trustedSession bool
 	key            []byte
 	vaultLease     string
@@ -56,6 +57,7 @@ type localAccount struct {
 }
 
 type accountView struct {
+	SSOManaged            bool              `json:"sso_managed,omitempty"`
 	RecoveryReady         bool              `json:"recovery_ready"`
 	TrustedLocal          bool              `json:"trusted_local,omitempty"`
 	TrustedLogin          bool              `json:"trusted_login,omitempty"`
@@ -264,6 +266,7 @@ func (a *localAccount) setKey(key []byte) {
 	}
 	clear(a.key)
 	a.key = key
+	a.ssoKeyReady = false
 	a.trustedSession = false
 	a.vaultLease = randomToken()
 	a.epoch, a.cancel = context.WithCancel(context.Background())

@@ -75,14 +75,14 @@ export function AccountProvider({ children }) {
     if (recovery && account && (recovery.binding !== account.device_binding || (!recovery.reset && !account.unlocked))) setRecovery(null);
   }, [account?.device_binding, account?.unlocked, recovery]);
   useEffect(() => {
-    if (!account || deviceSupport !== null) return;
+    if (!account || account.sso_managed || deviceSupport !== null) return;
     if (!nativeAvailable()) { setDeviceCheck({ key: deviceKey, value: { supported: false } }); return; }
     let live = true;
     native("accountDevice", { operation: "status" })
       .then((value) => { if (live) setDeviceCheck({ key: deviceKey, value: value || { supported: false } }); })
       .catch(() => { if (live) setDeviceCheck({ key: deviceKey, value: { supported: false } }); });
     return () => { live = false; };
-  }, [Boolean(account), deviceKey, deviceSupport]);
+  }, [Boolean(account), account?.sso_managed, deviceKey, deviceSupport]);
   const deviceAction = async (operation, kind) => {
     if (!deviceSupport?.device_status) throw new Error("当前应用启动器需要更新，请重新安装完整的 Cage 应用后再设置快捷登录。");
     try {
@@ -253,7 +253,7 @@ export function AccountGate({ children }) {
           ? { username, password, confirm_password: confirmation }
           : { password },
       );
-      if (localDesktop()) {
+      if (!account.sso_managed && localDesktop()) {
         try {
           await trustedLogin(rememberThisDevice ? "enable" : "disable", password);
           await refresh();
@@ -360,7 +360,7 @@ export function AccountGate({ children }) {
               {deviceSupport?.supported && !deviceSupport.device_status && (
                 <p className="field-help" role="status">{tr("当前应用启动器需要更新，暂时无法检查快捷登录状态。请先用密码进入，并重新安装完整的 Cage 应用。")}</p>
               )}
-              {(localDesktop() || (creating && deviceSupport?.supported && deviceSupport.device_status)) && (
+              {!account.sso_managed && (localDesktop() || (creating && deviceSupport?.supported && deviceSupport.device_status)) && (
                 <label className="account-device-option check-line">
                   <input type="checkbox" checked={rememberThisDevice} onChange={(e) => setRememberLogin(e.target.checked)} />
                   <span><strong>{localDesktop() ? tr("记住我") : tr("记住登录")}</strong><small>{localDesktop() ? tr("信任此电脑，下次用当前系统用户打开时直接进入。手动锁定仍需验证。") : tr("下次打开直接进入。手动锁定后仍需验证。")}</small></span>
@@ -383,7 +383,7 @@ export function AccountGate({ children }) {
               >
                 {busy ? tr("正在解锁…") : creating ? isRemoteClient() ? tr("创建云端账户") : tr("创建本地账户") : tr("解锁 Cage")}
               </button>
-              {!creating && <button type="button" className="text-button" onClick={() => { setPassword(""); setError(""); setRecovering(true); }}>{tr("忘记密码？")}</button>}
+              {!creating && (!account.sso_managed || account.recovery_ready) && <button type="button" className="text-button" onClick={() => { setPassword(""); setError(""); setRecovering(true); }}>{tr("忘记密码？")}</button>}
             </fieldset>
           </form>
         )}
@@ -399,7 +399,7 @@ export function AccountGate({ children }) {
           <LockKeyhole size={14} />
           {isRemoteClient() ? tr("账户资料保存在当前云端主机") : tr("账户资料仅保存在这台设备上")}
         </p>
-        {account && !account.trusted_local && <p className="account-recovery-note">
+        {account && !account.sso_managed && !account.trusted_local && <p className="account-recovery-note">
           {creating
             ? tr("注册后会生成恢复密钥。请保存到密码管理器，忘记密码时可用它恢复。")
             : account?.recovery_ready ? tr("忘记密码时，可使用已保存的恢复密钥重置。") : tr("此账户尚未设置恢复密钥。能登录时，请到「设置 → 账户」补设。")}
@@ -588,6 +588,7 @@ export function AccountMenu({ onSettings, onConfirm, onStatus, busy }) {
       onStatus(e.message);
     }
   };
+  if (account.sso_managed) return <button className="quiet-button" onClick={() => onSettings("account")}><Settings size={16} />{tr("设置")}</button>;
   return (
     <div className="account-menu-root" ref={root}>
       <button
@@ -742,6 +743,7 @@ export function AccountSettings({ busy: environmentBusy, onDirty, onConfirm }) {
       setBusy(false);
     }
   };
+  if (account.sso_managed) return <div className="account-settings"><TokenUsagePanel onConfirm={onConfirm} /></div>;
   const feedback = (
     <>
       {error && (

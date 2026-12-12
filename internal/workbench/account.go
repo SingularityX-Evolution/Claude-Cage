@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"errors"
 	"net/http"
 )
 
@@ -10,6 +11,20 @@ func (s *Server) accountStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) accountView(r *http.Request) accountView {
 	v := s.account.viewFor(s.hasTrustedView(r))
+	if s.ssoService().config.enabled {
+		session, authenticated := r.Context().Value(ssoEmployeeKey{}).(ssoSession)
+		v = accountView{
+			SSOManaged:    true,
+			Exists:        v.Exists,
+			Unlocked:      v.Unlocked,
+			Username:      v.Username,
+			RecoveryReady: authenticated && session.IsAdmin && !v.Unlocked && v.RecoveryReady,
+		}
+		if authenticated && v.Unlocked {
+			v.Exists = true
+			v.Username = firstNonEmpty(session.DisplayName, session.Email, v.Username)
+		}
+	}
 	v.BackgroundRunning = s.vmRunning()
 	return v
 }
@@ -23,6 +38,28 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 	if action != "create" && action != "unlock" && action != "profile" && action != "password" && action != "lock" && action != "logout" && action != "suspend" && action != "device-enroll" && action != "device-revoke" && action != "device-unlock" && action != "recovery-generate" && action != "recovery-reset" {
 		http.NotFound(w, r)
 		return
+	}
+	managed := s.ssoService().config.enabled
+	if managed {
+		session, ok := r.Context().Value(ssoEmployeeKey{}).(ssoSession)
+		if !ok || !session.IsAdmin {
+			employeeDenied(w)
+			return
+		}
+		if action != "unlock" && action != "recovery-reset" {
+			http.Error(w, "账户由 SSO 管理", http.StatusConflict)
+			return
+		}
+		s.ssoAccountMu.Lock()
+		defer s.ssoAccountMu.Unlock()
+		if err := s.unlockSSOWorkspace(); !errors.Is(err, errSSOMigrationRequired) {
+			if err != nil {
+				http.Error(w, "无法载入 SSO 工作区密钥", http.StatusServiceUnavailable)
+			} else {
+				http.Error(w, "账户由 SSO 管理", http.StatusConflict)
+			}
+			return
+		}
 	}
 	if action != "create" && action != "unlock" && action != "device-unlock" && action != "recovery-reset" {
 		if _, ok := s.account.accessFor(s.hasTrustedView(r), false); !ok {
@@ -111,6 +148,21 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		requestError(w, err)
 		return
+	}
+	if managed {
+		// A recovery reset deliberately locks the standalone account. Recover
+		// its original data key using the operator's newly saved password.
+		if action == "recovery-reset" {
+			err = s.account.unlock(input.Password)
+		}
+		if err == nil {
+			err = s.unlockSSOWorkspace()
+		}
+		if err != nil {
+			s.account.lock()
+			http.Error(w, "无法保存 SSO 工作区密钥", http.StatusServiceUnavailable)
+			return
+		}
 	}
 	if action == "unlock" || action == "device-unlock" || action == "recovery-reset" {
 		s.refreshShellLoginWatch()
