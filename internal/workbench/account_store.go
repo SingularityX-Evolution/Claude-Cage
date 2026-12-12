@@ -58,6 +58,7 @@ type localAccount struct {
 
 type accountView struct {
 	SSOManaged            bool              `json:"sso_managed,omitempty"`
+	Email                 string            `json:"email,omitempty"`
 	RecoveryReady         bool              `json:"recovery_ready"`
 	TrustedLocal          bool              `json:"trusted_local,omitempty"`
 	TrustedLogin          bool              `json:"trusted_login,omitempty"`

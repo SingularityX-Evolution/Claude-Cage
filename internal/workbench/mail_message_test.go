@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
 func TestMailMessageFixtureRendersSanitizedCopy(t *testing.T) {
@@ -100,6 +102,9 @@ func TestSafeMailWebURLRejectsActiveAndInternalTargets(t *testing.T) {
 		"http://127.0.0.1/",
 		"http://192.168.1.1/",
 		"https://example.com/a b",
+		"https://example.com/path\u007f",
+		"https://example.com/path\u00a0text",
+		"https://localhost./foo",
 	} {
 		if safeMailWebURL(raw) != "" {
 			t.Fatalf("unsafe link accepted: %s", raw)
@@ -107,6 +112,31 @@ func TestSafeMailWebURLRejectsActiveAndInternalTargets(t *testing.T) {
 	}
 	if got := safeMailWebURL("https://example.com/cage-pilot/TEST-0001"); got != "https://example.com/cage-pilot/TEST-0001" {
 		t.Fatalf("safe link rejected: %q", got)
+	}
+}
+
+func TestMailSignInFragmentStaysInAccountBrowser(t *testing.T) {
+	const fixture = "https://claude.ai/magic-link#fixture"
+	body, links := sanitizeMailHTML(`<p><a href="`+fixture+`">Sign in</a></p>`, nil)
+	for _, rendered := range []string{body, mailPlainHTML(fixture)} {
+		if !strings.Contains(rendered, `href="#"`) || !strings.Contains(rendered, `data-mail-url="`+fixture+`"`) || strings.Contains(rendered, `href="`+fixture) {
+			t.Fatal("sign-in action must route through Cage")
+		}
+	}
+	if strings.Contains(diagnostics.Redact("open "+fixture+" https://example.test/path?demo=fixture"), "fixture") {
+		t.Fatal("diagnostic output retained URL data")
+	}
+	if len(links) != 1 || links[0] != fixture || safeMailWebURL(fixture) != fixture {
+		t.Fatal("original sign-in link not preserved")
+	}
+	for _, raw := range []string{
+		"http://claude.ai/magic-link#fixture", "https://claude.ai:8443/magic-link#fixture",
+		"https://claude.ai.example/magic-link#fixture", "https://claude.ai/other#fixture",
+		"https://claude.ai/magic-link?next=elsewhere#fixture", "https://elsewhere.invalid/#fixture",
+	} {
+		if safeMailWebURL(raw) != "" {
+			t.Fatal("unexpected fragment destination accepted")
+		}
 	}
 }
 
@@ -198,6 +228,16 @@ func TestMailHTTPCreatesTaskAndOpensOnlyMessageLinks(t *testing.T) {
 		`{"url":"https://example.com/cage-pilot/TEST-0001"}`, true)
 	if response.Code != http.StatusOK || openedAccount != account || openedLink != "https://example.com/cage-pilot/TEST-0001" {
 		t.Fatalf("open link: %d %s account=%q link=%q", response.Code, response.Body.String(), openedAccount, openedLink)
+	}
+	const sample = "https://claude.ai/magic-link#fixture"
+	const mime = "From: operator@example.test\r\nContent-Type: text/html\r\n\r\n<a href=\"" + sample + "\">Sign in</a>"
+	if err := os.WriteFile(filepath.Join(dir, "test-fragment.eml"), []byte(mime), 0600); err != nil {
+		t.Fatal(err)
+	}
+	response = request(s, "POST", "/api/mail/accounts/"+account+"/messages/test-fragment/open-link", s.origin,
+		`{"url":"`+sample+`"}`, true)
+	if response.Code != http.StatusOK || openedAccount != account || openedLink != sample {
+		t.Fatal("mail action did not deliver original fragment to account browser")
 	}
 	openedLink = ""
 	response = request(s, "POST", "/api/mail/accounts/"+account+"/messages/test-cage-pilot/open-link", s.origin,

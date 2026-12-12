@@ -72,7 +72,7 @@ func TestSSOColdWorkspace(t *testing.T) {
 				}
 				if path == "/api/account" {
 					var v accountView
-					if json.Unmarshal([]byte(resp.Body), &v) != nil || !v.SSOManaged || !v.Exists || !v.Unlocked || v.Username != "Alice Chen" {
+					if json.Unmarshal([]byte(resp.Body), &v) != nil || !v.SSOManaged || !v.Exists || !v.Unlocked || v.Username != "Alice Chen" || v.Email != "alice@singularity-x.ai" {
 						t.Fatal("missing authenticated workspace view")
 					}
 				}

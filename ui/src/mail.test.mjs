@@ -83,5 +83,8 @@ test("link extraction only returns anchors marked by the sanitizer", () => {
   };
   const event = { target: { closest: (selector) => (selector === "a[data-mail-link]" ? anchor : null) } };
   assert.equal(messageLinkTarget(event), "https://example.com/");
+  const fixture = "https://claude.ai/magic-link#fixture";
+  anchor.getAttribute = name => ({ href: "#", "data-mail-url": fixture })[name];
+  assert.equal(messageLinkTarget(event), fixture);
   assert.equal(messageLinkTarget({ target: { closest: () => null } }), "");
 });

@@ -125,7 +125,7 @@ export function isPlainWebLink(value) {
 export function messageLinkTarget(event) {
   const anchor = event.target?.closest?.("a[data-mail-link]");
   if (!anchor) return "";
-  return anchor.getAttribute("href") || "";
+  return anchor.getAttribute("data-mail-url") || anchor.getAttribute("href") || "";
 }
 
 export function mailNeedsService(state) {

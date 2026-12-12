@@ -23,6 +23,7 @@ func (s *Server) accountView(r *http.Request) accountView {
 		if authenticated && v.Unlocked {
 			v.Exists = true
 			v.Username = firstNonEmpty(session.DisplayName, session.Email, v.Username)
+			v.Email = session.Email
 		}
 	}
 	v.BackgroundRunning = s.vmRunning()
