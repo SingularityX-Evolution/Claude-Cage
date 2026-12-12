@@ -358,6 +358,20 @@ func (s *Server) mailMessageDetail(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, message)
 }
 
+type mailBrowserTab struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Login     bool   `json:"login,omitempty"`
+	Incognito bool   `json:"incognito"`
+	Title     string `json:"title,omitempty"`
+}
+
+type mailOpenResult struct {
+	Opened            bool            `json:"opened"`
+	Tab               *mailBrowserTab `json:"tab,omitempty"`
+	DesktopInstanceID string          `json:"desktop_instance_id,omitempty"`
+}
+
 func (s *Server) mailOpenLink(w http.ResponseWriter, r *http.Request) {
 	accountID, messageID := r.PathValue("id"), r.PathValue("message")
 	if !validClaudeID(accountID) || !validMailMessageID(messageID) {
@@ -396,24 +410,73 @@ func (s *Server) mailOpenLink(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !account.BrowserProfile {
-		http.Error(w, "该账号尚未配置独立浏览器，无法打开邮件链接", http.StatusConflict)
-		return
+	result := mailOpenResult{Opened: true}
+	switch _, scoped := scopedEmployee(r.Context()); {
+	case s.mailLinkOpen != nil:
+		err = s.mailLinkOpen(r.Context(), account, link)
+	case scoped:
+		if !account.BrowserProfile {
+			http.Error(w, "该账号尚未配置独立浏览器，无法打开邮件链接", http.StatusConflict)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		err = s.openAccountBrowserPage(ctx, account, link)
+		result.DesktopInstanceID = account.DesktopInstanceID
+	default:
+		result.Tab, err = s.openMailLinkInBrowser(r.Context(), accountID, link)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	if err := s.openMailLink(ctx, account, link); err != nil {
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	jsonReply(w, map[string]bool{"opened": true})
+	jsonReply(w, result)
 }
 
-func (s *Server) openMailLink(ctx context.Context, account claudeAccount, link string) error {
-	if s.mailLinkOpen != nil {
-		return s.mailLinkOpen(ctx, account, link)
+func (s *Server) openMailLinkInBrowser(parent context.Context, accountID, link string) (*mailBrowserTab, error) {
+	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
+	defer cancel()
+	s.mu.Lock()
+	ready, token := s.ready, s.credentials.Token
+	s.mu.Unlock()
+	if !ready {
+		return nil, errors.New("请先启动工作环境")
 	}
-	return s.openAccountBrowserPage(ctx, account, link)
+	if !s.op.TryLock() {
+		return nil, errors.New("环境正在处理其他操作，请稍后重试")
+	}
+	defer s.op.Unlock()
+	account, err := s.accountForRoute(accountID)
+	if err != nil {
+		return nil, err
+	}
+	input := map[string]string{"url": link, "account": account.ID}
+	if env := account.Environment; env != nil {
+		if env.RequireProxy && account.ProxyNodeID == "" {
+			return nil, errors.New("account requires a proxy node")
+		}
+		input["language"] = env.Language
+	}
+	if account.ProxyNodeID != "" {
+		if err := s.prepareAccountRoute(ctx, account); err != nil {
+			return nil, err
+		}
+		input["route"] = account.ID
+	}
+	payload, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	data, err := s.guestAPI(ctx, token, http.MethodPost, "/mail-open", payload)
+	if err != nil {
+		return nil, err
+	}
+	var tab mailBrowserTab
+	if json.Unmarshal(data, &tab) != nil || tab.ID == "" {
+		return nil, errors.New("Cage 浏览器未能打开邮件链接")
+	}
+	tab.Kind = "web"
+	return &tab, nil
 }
 
 func (s *Server) mailAccount(accountID string) (claudeAccount, error) {

@@ -117,6 +117,8 @@ func fileServiceFailure(status int, data []byte) error {
 
 func browserOperation(path string) string {
 	switch path {
+	case "/mail-open":
+		return "打开邮件链接"
 	case "/navigate":
 		return "打开网页"
 	case "/reload":

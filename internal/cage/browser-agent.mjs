@@ -968,16 +968,19 @@ const server = http.createServer(async (req, res) => {
         catch (error) { return { vaultError: error.message }; }
       }
       const accountHome = input.account && (input.url === "https://claude.ai" || input.url === "https://claude.ai/");
-      if (req.url === "/login-open" || (req.url === "/new" && (input.route || accountHome || isClaudeSignIn(input.url)))) {
+      if (req.url === "/mail-open" || req.url === "/login-open" || (req.url === "/new" && (input.route || accountHome || isClaudeSignIn(input.url)))) {
         const external = req.url === "/new" && !isClaudeSignIn(input.url);
         const privateLogin = !external && !existsSync("/etc/workbench/login-browser-mode");
         openingTargets++;
         try {
-          return await loginBrowser.open(input.login || randomUUID(), input.url, async tab => {
+          const activateLogin = async tab => {
             targets.set(tab.targetId, loginBrowser.tab(tab));
             await activate(tab.targetId, true);
             return session(tab.targetId);
-          }, { private: privateLogin, route: input.route, account: input.account, language: input.language, external });
+          };
+          const options = { route: input.route, account: input.account, language: input.language };
+          if (req.url === "/mail-open") return await loginBrowser.openMailLink(input.url, activateLogin, options);
+          return await loginBrowser.open(input.login || randomUUID(), input.url, activateLogin, { ...options, private: privateLogin, external });
         } finally {
           openingTargets--;
         }
