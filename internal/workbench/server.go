@@ -92,6 +92,9 @@ type Server struct {
 	mailMu                                           sync.Mutex
 	mailCtl                                          *mailController
 	mailLinkOpen                                     func(context.Context, claudeAccount, string) error
+	tailcatMu                                        sync.Mutex
+	tailcatMgr                                       *tailcatManager
+	tailcatDial                                      tailcatDialer
 	ssoAccountMu                                     sync.Mutex
 	ssoMu                                            sync.Mutex
 	ssoCtl                                           *ssoService
@@ -500,11 +503,11 @@ func (s *Server) handler() http.Handler {
 	employeeRoute("POST /api/claude-accounts", s.mutateClaudeAccounts)
 	employeeRoute("POST /api/claude-account-browsers", s.newAccountBrowser)
 	employeeRoute("GET /api/mail", s.mailState)
-	employeeRoute("POST /api/mail/accounts/{id}/tasks", ssoScopedAccount(s.mailCreateTask))
+	employeeRoute("POST /api/mail/accounts/{id}/tasks", s.mailAccountRoute(s.mailCreateTask))
 	employeeRoute("POST /api/mail/test-tasks", s.mailCreateTestTask)
-	employeeRoute("POST /api/mail/accounts/{id}/sync", ssoScopedAccount(s.mailRetrySync))
-	employeeRoute("GET /api/mail/accounts/{id}/messages/{message}", ssoScopedAccount(s.mailMessageDetail))
-	employeeRoute("POST /api/mail/accounts/{id}/messages/{message}/open-link", ssoScopedAccount(s.mailOpenLink))
+	employeeRoute("POST /api/mail/accounts/{id}/sync", s.mailAccountRoute(s.mailRetrySync))
+	employeeRoute("GET /api/mail/accounts/{id}/messages/{message}", s.mailAccountRoute(s.mailMessageDetail))
+	employeeRoute("POST /api/mail/accounts/{id}/messages/{message}/open-link", s.mailAccountRoute(s.mailOpenLink))
 	mux.HandleFunc("GET /api/sso/status", s.ssoStatus)
 	mux.HandleFunc("GET /api/sso/login", s.ssoLogin)
 	mux.HandleFunc("GET /api/sso/callback", s.ssoCallback)

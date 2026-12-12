@@ -17,6 +17,8 @@ import {
   mailStatusNotice,
   mailStatusTone,
   mailSyncPath,
+  mailSyncStatusLabel,
+  mailSyncStatusTone,
   mailTaskPath,
   messageLinkTarget,
 } from "./mail.mjs";
@@ -137,4 +139,15 @@ test("clicking a message link opens the returned browser tab or assigned employe
   result = { opened: true, desktop_instance_id: "assigned" };
   await act(() => link.click());
   assert.deepEqual(opened, [["tab", tab], ["desktop", "assigned"]]);
+  // Realtime inbox removes the manual 5-minute watch button.
+  assert.equal(element.textContent.includes("等待验证邮件"), false);
+});
+
+test("realtime mail sync status helpers distinguish connected, retrying and error", () => {
+  assert.equal(mailSyncStatusLabel({ sync_status: "connected", mailbox: "a@b.com" }), "实时同步中");
+  assert.equal(mailSyncStatusTone({ sync_status: "connected" }), "received");
+  assert.equal(mailSyncStatusLabel({ sync_status: "retrying", mailbox: "a@b.com" }), "正在重新连接");
+  assert.equal(mailSyncStatusTone({ sync_status: "retrying" }), "pending");
+  assert.equal(mailSyncStatusLabel({ sync_status: "error", mailbox: "a@b.com" }), "同步异常");
+  assert.equal(mailSyncStatusTone({ sync_status: "error" }), "error");
 });

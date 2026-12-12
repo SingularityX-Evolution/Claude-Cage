@@ -109,6 +109,7 @@ func (s *Server) closeBackground() {
 	s.beginClose()
 	s.jobs.close()
 	s.monitors.Wait()
+	s.closeTailcat()
 }
 
 // An activity lasts through the handler's stream and child goroutine cleanup.

@@ -323,7 +323,7 @@ func checkProxyInput(action string, in proxyInput) error {
 
 func subscriptionURL(raw string) bool {
 	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http" && isPrivateServiceName(u.Hostname()) && u.Port() == "") && u.Hostname() != "" && u.User == nil && u.Fragment == ""
 }
 
 func (s *Server) subscriptionClient(host bool) (*http.Client, error) {
@@ -342,12 +342,34 @@ func (s *Server) subscriptionClient(host bool) (*http.Client, error) {
 		return nil, err
 	}
 	return &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: e.DialContext}, Timeout: 30 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) >= 3 || r.URL.Scheme != "https" || r.URL.User != nil {
+		if isPrivateServiceName(r.URL.Hostname()) || len(via) >= 3 || r.URL.Scheme != "https" || r.URL.User != nil {
 			return errors.New("订阅重定向被拒绝")
 		}
 		return nil
 	}}, nil
 }
+func (s *Server) downloadSubscription(ctx context.Context, raw string, viaHost bool) ([]byte, string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, "", errors.New("订阅网址无效")
+	}
+	if isPrivateServiceName(u.Hostname()) {
+		routes := s.privateServices()
+		if !routes.endpoint(u, routes.clash) {
+			return nil, "", errors.New("订阅私有域名配置无效")
+		}
+		client := &http.Client{Transport: routes.transport(routes.clash, "18444"), Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		defer client.CloseIdleConnections()
+		return managedproxy.FetchPrivate(ctx, client, u, routes.clash)
+	}
+	client, err := s.subscriptionClient(viaHost)
+	if err != nil {
+		return nil, "", err
+	}
+	defer client.CloseIdleConnections()
+	return fetchProxySource(ctx, client, raw)
+}
+
 func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64) (result error) {
 	// A later manual mutation supersedes any outstanding confirmation.
 	// Automatic refreshes compare the source timestamp and applied revision below.
@@ -492,8 +514,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		p.Sources[index].Name = strings.TrimSpace(in.Name)
 		p.Sources[index].Interval = in.Interval
 		if in.URL != "" {
-			u, e := url.Parse(in.URL)
-			if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			if !subscriptionURL(in.URL) {
 				return errors.New("订阅需要完整的 HTTPS 网址")
 			}
 			p.Sources[index].URL = in.URL
@@ -538,13 +559,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		}
 		if in.URL != "" && action != "import-local" && in.ConfirmRefresh == "" {
 			s.setMessage("正在下载节点订阅…")
-			client, e := s.subscriptionClient(in.HostDownload)
-			if e != nil {
-				s.proxySourceFailure(in.ID, e)
-				return e
-			}
-			defer client.CloseIdleConnections()
-			data, usage, err = fetchProxySource(ctx, client, in.URL)
+			data, usage, err = s.downloadSubscription(ctx, in.URL, in.HostDownload)
 			if err != nil {
 				if index >= 0 {
 					p.Sources[index].Error = err.Error()

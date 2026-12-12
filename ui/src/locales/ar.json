@@ -3786,5 +3786,15 @@
   "登录请求已失效，请重新登录。": "انتهت صلاحية طلب تسجيل الدخول، سجّل الدخول من جديد.",
   "登录未获得授权。": "تسجيل الدخول غير مصرّح به.",
   "登录服务暂时不可用，请稍后重试。": "خدمة تسجيل الدخول غير متاحة مؤقتًا، حاول لاحقًا.",
-  "时区 {0} · 语言 {1} · 代理 {2}": "المنطقة الزمنية {0} · اللغة {1} · الوكيل {2}"
+  "时区 {0} · 语言 {1} · 代理 {2}": "المنطقة الزمنية {0} · اللغة {1} · الوكيل {2}",
+  "实时同步中": "Live sync active",
+  "正在同步历史邮件": "Backfilling mail",
+  "正在重新连接": "Reconnecting",
+  "同步异常": "Sync issue",
+  "未配置邮件服务": "Mail service unconfigured",
+  "自动收信": "Auto-sync",
+  "自动回填并实时同步已分配账号的受管邮件，在内置浏览器中打开官方链接。": "Automatically backfills and syncs managed mail for assigned accounts; open official links in the built-in browser.",
+  "最近同步 {0}": "Last synced {0}",
+  "暂无邮件副本。历史邮件与新到达的授权邮件会自动同步到此处。": "No mail copies yet. Historical and newly arriving authorized messages sync here automatically.",
+  "邮件原件由受信邮件服务自动回填并实时同步；链接只会在该账号的 Cage 浏览器中打开。": "Originals are automatically backfilled and synced by the trusted mail service; links open only in this account's Cage browser."
 }

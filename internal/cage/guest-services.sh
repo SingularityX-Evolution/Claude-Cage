@@ -191,7 +191,7 @@ ListenStream=127.0.0.1:16080
 UNIT
 sudo systemctl daemon-reload
 if systemctl is-active --quiet browser-window-manager.service; then
-  sudo systemctl reload browser-window-manager.service
+  sudo systemctl reload browser-window-manager.service || echo "Window manager reload deferred until restart" >&2
 fi
 
 if ! grep -q 'WORKBENCH_TERMINAL_PROMPT' /home/cage/.bashrc; then

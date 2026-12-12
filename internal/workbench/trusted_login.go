@@ -152,6 +152,9 @@ func (a *localAccount) trustedLogin(action, password, devices string) error {
 		if a.record != nil {
 			return errors.New("已有账户，请使用原登录方式")
 		}
+		if err := a.checkStandaloneCreation(); err != nil {
+			return err
+		}
 		record := &accountRecord{Version: 1, Username: "本机用户", TrustedDevice: randomToken()}
 		secret := randomToken()
 		key := make([]byte, 32)

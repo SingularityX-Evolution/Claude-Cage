@@ -28,7 +28,7 @@ func BootstrapClientWith(servers []string) *http.Client {
 		servers = BootstrapDNSURLs()
 	}
 	return &http.Client{Transport: subscriptionHostTransport{hostproxy.NewTransport(), servers}, Timeout: 30 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) >= 3 || r.URL.Scheme != "https" || r.URL.User != nil {
+		if strings.HasSuffix(strings.TrimSuffix(strings.ToLower(r.URL.Hostname()), "."), ".tailcat") || len(via) >= 3 || r.URL.Scheme != "https" || r.URL.User != nil {
 			return errors.New("订阅重定向被拒绝")
 		}
 		return nil
@@ -200,6 +200,18 @@ func Fetch(ctx context.Context, client *http.Client, rawURL string) ([]byte, str
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		return nil, "", errors.New("订阅需要完整的 HTTPS 网址，不支持地址内用户名和密码")
 	}
+	return fetchSubscription(ctx, client, u)
+}
+
+// FetchPrivate accepts only the controller's exact, preselected Tailcat service.
+func FetchPrivate(ctx context.Context, client *http.Client, u *url.URL, host string) ([]byte, string, error) {
+	if u == nil || u.Scheme != "http" || !strings.HasSuffix(host, ".tailcat") || !strings.EqualFold(u.Host, host) || u.User != nil || u.Fragment != "" {
+		return nil, "", errors.New("invalid private subscription origin")
+	}
+	return fetchSubscription(ctx, client, u)
+}
+
+func fetchSubscription(ctx context.Context, client *http.Client, u *url.URL) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
 		return nil, "", errors.New("订阅网址无效")

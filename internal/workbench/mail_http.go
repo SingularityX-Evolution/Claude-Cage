@@ -5,25 +5,31 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
 // mailController owns the server-side integration. The frontend receives only
-// task states and sanitized message copies; it never sees the service address,
-// bearer token, raw headers or the identity file.
+// sanitized message copies and sync statuses; it never sees the service
+// address, bearer token, raw headers or the identity file.
 type mailController struct {
-	configured   bool
-	configErr    string
-	service      mailWatchService
-	tasks        *mailTaskStore
-	identities   map[string]string
-	identityErr  string
-	testEntry    bool
-	testAccounts map[string]bool
-	testErr      string
-	messages     *mailMessageStore
+	realtime      bool
+	configured    bool
+	configErr     string
+	service       mailWatchService
+	streamService mailStreamService
+	streams       map[string]*mailAccountStream
+	active        func(string) bool
+	tasks         *mailTaskStore
+	identities    map[string]string
+	identityErr   string
+	testEntry     bool
+	testAccounts  map[string]bool
+	testErr       string
+	messages      *mailMessageStore
 }
 
 func (s *Server) newMailController() *mailController {
@@ -31,14 +37,33 @@ func (s *Server) newMailController() *mailController {
 	controller := &mailController{
 		identities:   map[string]string{},
 		testAccounts: map[string]bool{},
+		streams:      map[string]*mailAccountStream{},
 		messages:     newMailMessageStore(profile),
 	}
+	routes := s.privateServices()
 	if config, err := loadMailWatchConfig(lookup); err != nil {
 		controller.configErr = err.Error()
 	} else {
-		controller.configured = true
-		controller.service = newMailWatchClient(config)
-		controller.tasks = newMailTaskStore(profile, controller.service)
+		client := newMailWatchClient(config)
+		base, _ := url.Parse(config.baseURL)
+		if base != nil && isPrivateServiceName(base.Hostname()) {
+			if !routes.endpoint(base, routes.mail) {
+				controller.configErr = "邮件私有域名配置无效"
+			} else if _, credErr := routes.validateCredentials(); credErr != nil && routes.dial == nil {
+				controller.configErr = "Tailcat 私钥或节点地址配置无效"
+			} else {
+				client.http.Transport = routes.transport(routes.mail, tailcatMailRemotePort)
+				controller.configured = true
+			}
+		} else {
+			controller.configured = true
+		}
+		if controller.configured {
+			controller.realtime = true
+			controller.service = client
+			controller.streamService = client
+			controller.tasks = newMailTaskStore(profile, controller.service)
+		}
 	}
 	if mapping, err := s.mailIdentitySnapshot(); err != nil {
 		controller.identityErr = err.Error()
@@ -54,11 +79,40 @@ func (s *Server) newMailController() *mailController {
 			controller.testEntry = true
 		}
 	}
+	if controller.configured && controller.streamService != nil && controller.identityErr == "" {
+		for id, recipient := range controller.identities {
+			if controller.testAccounts[id] && !controller.testEntry {
+				continue
+			}
+			controller.streams[id] = newMailAccountStream(profile, id, recipient, controller.streamService, controller.messages)
+		}
+		controller.active = func(id string) bool { _, err := s.mailAccount(id); return err == nil }
+	}
 	return controller
 }
 
 func (c *mailController) run(ctx context.Context) {
-	if c == nil || c.tasks == nil {
+	if c == nil {
+		return
+	}
+	if c.realtime && len(c.streams) > 0 {
+		var wg sync.WaitGroup
+		for id, stream := range c.streams {
+			accountID := id
+			accountStream := stream
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				active := c.active
+				accountStream.run(ctx, func() bool {
+					return active == nil || active(accountID)
+				})
+			}()
+		}
+		wg.Wait()
+		return
+	}
+	if c.tasks == nil {
 		return
 	}
 	c.tasks.run(ctx)
@@ -79,11 +133,15 @@ type mailAccountState struct {
 	Number      uint32               `json:"number"`
 	Mailbox     string               `json:"mailbox,omitempty"`
 	TestAccount bool                 `json:"test_account,omitempty"`
+	SyncStatus  string               `json:"sync_status,omitempty"`
+	SyncError   string               `json:"sync_error,omitempty"`
+	LastSyncAt  int64                `json:"last_sync_at,omitempty"`
 	Task        *mailTaskState       `json:"task,omitempty"`
 	Messages    []mailMessageSummary `json:"messages"`
 }
 
 type mailStateView struct {
+	Realtime    bool               `json:"realtime"`
 	Configured  bool               `json:"configured"`
 	ConfigError string             `json:"config_error,omitempty"`
 	IdentityErr string             `json:"identity_error,omitempty"`
@@ -92,9 +150,45 @@ type mailStateView struct {
 	Accounts    []mailAccountState `json:"accounts"`
 }
 
+func (s *Server) scopedMailAccount(r *http.Request, id string) bool {
+	c := s.mailController()
+	if c.realtime && c.testAccounts[id] && !c.testEntry {
+		return false
+	}
+	session, authenticated := r.Context().Value(ssoEmployeeKey{}).(ssoSession)
+	if !authenticated {
+		return true
+	}
+	recipient := c.identities[id]
+	if recipient == "" || session.Subject == "" || !session.EmailVerified || session.Email == "" {
+		return false
+	}
+	if !session.authorized(id) || !sameMailbox(session.mailbox(id), recipient) {
+		return false
+	}
+	if sso := s.ssoService(); sso != nil && sso.identities != nil {
+		identity, ok := sso.identities.find(session.Subject, session.Email, true)
+		if !ok || (identity.Email != "" && !strings.EqualFold(identity.Email, session.Email)) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) mailAccountRoute(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.scopedMailAccount(r, r.PathValue("id")) {
+			employeeDenied(w)
+			return
+		}
+		next(w, r)
+	}
+}
+
 func (s *Server) mailState(w http.ResponseWriter, r *http.Request) {
 	controller := s.mailController()
 	view := mailStateView{
+		Realtime:    controller.realtime,
 		Configured:  controller.configured,
 		ConfigError: controller.configErr,
 		IdentityErr: controller.identityErr,
@@ -110,7 +204,7 @@ func (s *Server) mailState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, account := range list.Accounts {
-		if !ssoMailAccount(r, account.ID) {
+		if !s.scopedMailAccount(r, account.ID) {
 			continue
 		}
 		state := mailAccountState{
@@ -121,7 +215,17 @@ func (s *Server) mailState(w http.ResponseWriter, r *http.Request) {
 			TestAccount: controller.testAccounts[account.ID],
 			Messages:    controller.messages.list(account.ID),
 		}
-		if controller.tasks != nil {
+		if stream, ok := controller.streams[account.ID]; ok {
+			snap := stream.snapshot()
+			state.SyncStatus = snap.Status
+			state.SyncError = snap.Error
+			state.LastSyncAt = snap.LastSyncAt
+		} else if controller.configured && state.Mailbox == "" {
+			state.SyncStatus = "unassigned"
+		} else if !controller.configured {
+			state.SyncStatus = "unconfigured"
+		}
+		if !controller.realtime && controller.tasks != nil {
 			if task, ok := controller.tasks.state(account.ID); ok {
 				state.Task = &task
 			}
@@ -309,8 +413,9 @@ func mailWriteCreateError(w http.ResponseWriter, err error) {
 	}
 }
 
-// mailRetrySync lets the operator retry the original-body fetch after a
-// controlled failure. The service URL, token, and raw headers stay server-side.
+// mailRetrySync triggers an immediate sync pass in realtime stream mode, or
+// retries the original-body fetch in legacy task mode. The service URL, token,
+// and raw headers stay server-side.
 func (s *Server) mailRetrySync(w http.ResponseWriter, r *http.Request) {
 	accountID := r.PathValue("id")
 	if !validClaudeID(accountID) {
@@ -322,7 +427,7 @@ func (s *Server) mailRetrySync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	controller := s.mailController()
-	if !controller.configured || controller.tasks == nil {
+	if !controller.configured {
 		http.Error(w, "邮件服务尚未配置", http.StatusServiceUnavailable)
 		return
 	}
@@ -332,6 +437,20 @@ func (s *Server) mailRetrySync(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), mailSyncRequestTimeout)
 	defer cancel()
+	if controller.realtime {
+		stream, ok := controller.streams[accountID]
+		if !ok {
+			http.Error(w, "该账号尚未分配接收邮箱", http.StatusForbidden)
+			return
+		}
+		_ = stream.syncAllCatchup(ctx)
+		mailJSONStatus(w, http.StatusOK, stream.snapshot())
+		return
+	}
+	if controller.tasks == nil {
+		http.Error(w, "邮件服务尚未配置", http.StatusServiceUnavailable)
+		return
+	}
 	state, err := controller.tasks.retrySync(ctx, accountID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
