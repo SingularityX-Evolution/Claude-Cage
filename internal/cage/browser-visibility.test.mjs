@@ -187,3 +187,80 @@ test("a newer browser viewer restores a hide that is already running", async () 
   await Promise.all([hidden, activated, shown]);
   assert.equal(state, "fullscreen");
 });
+
+test("multi-window restore isolates single-window errors and re-asserts fullscreen after activating the login window", async () => {
+  const f = fixture("normal");
+  f.windows.set(2, { windowState: "minimized", left: 0, top: 0, width: 1920, height: 1200 });
+  f.windows.get(1).windowState = "minimized";
+  f.targets.set("login", 2);
+  f.setActive("login");
+
+  const base = f.visibility.cdp;
+  let droppedOnActivate = false;
+  f.visibility.cdp = async (method, input) => {
+    // Simulate background window 1 failing fullscreen while active login window 2 succeeds.
+    if (method === "Browser.setWindowBounds" && input.windowId === 1 && input.bounds.windowState === "fullscreen") {
+      throw new Error("transient WM error on background window");
+    }
+    // Simulate Target.activateTarget dropping window 2 back to normal once (WM focus/stacking race).
+    if (method === "Target.activateTarget" && input.targetId === "login" && !droppedOnActivate) {
+      droppedOnActivate = true;
+      f.windows.get(2).windowState = "normal";
+    }
+    return base(method, input);
+  };
+
+  await assert.rejects(() => f.visibility.set(true), /transient WM error/);
+  assert.equal(f.windows.get(2).windowState, "fullscreen");
+  const activations = f.calls.filter(call => call.method === "Target.activateTarget");
+  assert.equal(activations.at(-1)?.targetId, "login");
+});
+
+test("ensureFullscreen activates and retries when Openbox leaves an unfocused window normal", async () => {
+  const f = fixture("normal");
+  f.windows.set(2, { windowState: "normal", left: 0, top: 0, width: 1920, height: 1200 });
+  f.targets.set("login", 2);
+  f.setActive("login");
+
+  const base = f.visibility.cdp;
+  let focused = false;
+  f.visibility.cdp = async (method, input) => {
+    if (method === "Target.activateTarget" && input.targetId === "login") {
+      focused = true;
+      return {};
+    }
+    if (method === "Browser.setWindowBounds" && input.windowId === 2 &&
+        input.bounds.windowState === "fullscreen" && !focused) {
+      throw new Error("unfocused fullscreen ignored");
+    }
+    return base(method, input);
+  };
+
+  await f.visibility.sync();
+  assert.equal(focused, true);
+  assert.equal(f.windows.get(2).windowState, "fullscreen");
+});
+
+test("healFullscreen is a no-op when already fullscreen and self-heals drifted normal or maximized windows", async () => {
+  const f = fixture("normal");
+  f.windows.set(2, { windowState: "fullscreen", left: 0, top: 0, width: 2394, height: 1466 });
+  f.targets.set("login", 2);
+  f.setActive("login");
+
+  const beforeBounds = f.calls.filter(c => c.method === "Browser.setWindowBounds").length;
+  const healed1 = await f.visibility.healFullscreen();
+  assert.equal(healed1, false);
+  assert.equal(f.calls.filter(c => c.method === "Browser.setWindowBounds").length, beforeBounds);
+
+  // Simulate refresh/resize/Esc/F11 dropping the active login window back to normal (1920x1200).
+  f.windows.get(2).windowState = "normal";
+  const healed2 = await f.visibility.healFullscreen();
+  assert.equal(healed2, true);
+  assert.equal(f.windows.get(2).windowState, "fullscreen");
+
+  // Also self-heal a window dropped to maximized.
+  f.windows.get(2).windowState = "maximized";
+  const healed3 = await f.visibility.healFullscreen();
+  assert.equal(healed3, true);
+  assert.equal(f.windows.get(2).windowState, "fullscreen");
+});
