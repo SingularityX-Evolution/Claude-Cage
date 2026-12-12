@@ -174,11 +174,9 @@ func claimValue(claims map[string]any, keys ...string) (any, bool) {
 // verification when the provider returns the verified email in UserInfo.
 func employeeEmail(claims, userinfo map[string]any) (string, bool) {
 	var email string
+	verified := false
 	for _, doc := range []map[string]any{claims, userinfo} {
-		raw, present := doc["email"]
-		if !present {
-			raw, present = doc["Email"]
-		}
+		raw, present := claimValue(doc, "email", "Email")
 		if !present {
 			continue
 		}
@@ -187,20 +185,25 @@ func employeeEmail(claims, userinfo map[string]any) (string, bool) {
 			return "", false
 		}
 		email = address
-		verified := false
-		for _, key := range []string{"email_verified", "EmailVerified", "emailVerified"} {
-			if v, ok := doc[key]; ok {
-				if v != true {
-					return email, false
-				}
-				verified = true
+		docVerified := false
+		consistent := true
+		for key, value := range doc {
+			if strings.EqualFold(key, "email") && canonicalEmployeeEmail(toSSOString(value)) != address {
+				return "", false
+			}
+			if !strings.EqualFold(key, "email_verified") && !strings.EqualFold(key, "EmailVerified") {
+				continue
+			}
+			text, _ := value.(string)
+			if value == true || strings.EqualFold(text, "true") {
+				docVerified = true
+			} else {
+				consistent = false
 			}
 		}
-		if verified {
-			return email, true
-		}
+		verified = verified || (docVerified && consistent)
 	}
-	return email, false
+	return email, verified
 }
 
 func employeeForbidden(doc map[string]any) bool {

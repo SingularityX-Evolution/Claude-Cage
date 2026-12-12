@@ -35,7 +35,7 @@ func TestSSOSubjectAndVerifiedEmail(t *testing.T) {
 	}{
 		{"exact", " pinned ", "", nil, 302}, {"different bytes", "pinned", "pinned@example.test", true, 403},
 		{"pinned email", "other", "pinned@example.test", true, 403}, {"verified", "other", "Fallback@Example.Test", true, 302},
-		{"false", "other", "fallback@example.test", false, 403}, {"missing", "other", "fallback@example.test", nil, 403}, {"string", "other", "fallback@example.test", "true", 403},
+		{"false", "other", "fallback@example.test", false, 403}, {"missing", "other", "fallback@example.test", nil, 403}, {"string true", "other", "fallback@example.test", "true", 302}, {"unrecognized string", "other", "fallback@example.test", "yes", 403},
 		{"username", "other", "", true, 403}, {"display", "other", "A <fallback@example.test>", true, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,6 +57,33 @@ func TestSSOSubjectAndVerifiedEmail(t *testing.T) {
 			success := h.server.ssoService().sessions.count() > before
 			if res.StatusCode != tc.want || success != (tc.want == 302) {
 				t.Errorf("status %d, session issued %t", res.StatusCode, success)
+			}
+		})
+	}
+}
+
+func TestSSOEmployeeEmailFederation(t *testing.T) {
+	const email = "employee@example.test"
+	for _, tc := range []struct {
+		name             string
+		claims, userinfo map[string]any
+		want             string
+		verified         bool
+	}{
+		{"Feishu userinfo verifies token email", map[string]any{"Email": "Employee@Example.Test", "EmailVerified": false}, map[string]any{"email": email, "email_verified": true}, email, true},
+		{"verification without address", map[string]any{"Email": email, "EmailVerified": false}, map[string]any{"email_verified": true}, email, false},
+		{"verified token conflicts with userinfo", map[string]any{"email": email, "email_verified": true}, map[string]any{"Email": "other@example.test"}, "", false},
+		{"neither document verifies", map[string]any{"email": email}, map[string]any{"Email": email, "emailVerified": false}, email, false},
+		{"both omit verification", map[string]any{"email": email}, map[string]any{"Email": email}, email, false},
+		{"conflicting verification aliases", nil, map[string]any{"email": email, "EMAIL_VERIFIED": "TRUE", "emailVerified": false}, email, false},
+		{"invalid verification type", nil, map[string]any{"Email": email, "EmailVerified": []any{true}}, email, false},
+		{"case insensitive token fields", map[string]any{"EMAIL": email, "EMAILVERIFIED": "TrUe"}, nil, email, true},
+		{"conflicting email aliases", nil, map[string]any{"email": email, "EMAIL": "other@example.test", "EmailVerified": true}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			address, verified := employeeEmail(tc.claims, tc.userinfo)
+			if address != tc.want || verified != tc.verified {
+				t.Errorf("employeeEmail returned (%q, %t), want (%q, %t)", address, verified, tc.want, tc.verified)
 			}
 		})
 	}
