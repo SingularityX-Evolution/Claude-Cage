@@ -1,16 +1,24 @@
 # Carries MCP messages between stdin/stdout and an HTTP MCP server, for
 # clients that can only start a server as a local program.
 # Usage: relay.py <endpoint.json>, a file holding {"url": ..., "headers": {...}}.
+import ipaddress
 import json
 import sys
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
 class Relay:
     def __init__(self, endpoint, output):
         self.url = endpoint["url"]
+        host = urllib.parse.urlsplit(self.url).hostname
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = host == "localhost"
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if loopback else urllib.request.build_opener()
         self.headers = dict(endpoint.get("headers") or {})
         self.output = output
         self.lock = threading.Lock()
@@ -33,7 +41,7 @@ class Relay:
         request = urllib.request.Request(self.url, json.dumps(message).encode(), headers, method="POST")
         try:
             # A tool call may run for a long time; the server ends it.
-            with urllib.request.urlopen(request, timeout=None) as response:
+            with self.opener.open(request, timeout=None) as response:
                 self.session = response.headers.get("Mcp-Session-Id") or self.session
                 kind = (response.headers.get("Content-Type") or "").split(";")[0].strip()
                 if kind == "text/event-stream":

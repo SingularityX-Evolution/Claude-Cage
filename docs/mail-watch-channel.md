@@ -78,3 +78,7 @@ The Go tests cover production task creation, status polling and original
 message retrieval against a local HTTP server with poisoned proxy variables.
 A separate proxy-selection test exercises IPv4, IPv6 and localhost with an
 unconditional proxy fallback and checks that a remote host uses the fallback.
+
+The Python host-tools relay also opens its local MCP bridge directly. Its
+end-to-end relay test sets an unreachable proxy and clears both forms of
+the no-proxy variable.
