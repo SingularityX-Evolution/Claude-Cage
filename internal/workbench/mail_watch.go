@@ -70,7 +70,7 @@ func loadMailWatchConfig(lookup func(string) (string, bool)) (mailWatchConfig, e
 	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return mailWatchConfig{}, errors.New("Local Mail Watch 服务地址无效")
 	}
-	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLoopbackHost(parsed.Hostname())) {
+	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && (isLoopbackHost(parsed.Hostname()) || isPrivateServiceName(parsed.Hostname()))) {
 		return mailWatchConfig{}, errors.New("Local Mail Watch 服务地址必须使用 HTTPS")
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
@@ -94,6 +94,32 @@ type mailWatchService interface {
 	CreateTestTask(context.Context, string) (mailTaskView, error)
 	GetTask(context.Context, string) (mailTaskView, error)
 	Original(context.Context, string) (mailOriginal, error)
+}
+
+type mailEvent struct {
+	Seq        int64  `json:"seq"`
+	MessageID  string `json:"message_id"`
+	Recipient  string `json:"recipient"`
+	Folder     string `json:"folder"`
+	Sender     string `json:"sender,omitempty"`
+	Subject    string `json:"subject,omitempty"`
+	ReceivedAt int64  `json:"received_at"`
+	SHA256     string `json:"sha256"`
+	Size       int64  `json:"size"`
+}
+
+type mailEventPage struct {
+	Recipient string      `json:"recipient"`
+	Events    []mailEvent `json:"events"`
+	NextSeq   int64       `json:"next_seq"`
+	HasMore   bool        `json:"has_more"`
+}
+
+// mailStreamService is the continuous backfill and cursor-based incremental
+// sync surface exposed by Local Mail Watch for managed recipients.
+type mailStreamService interface {
+	MailboxEvents(ctx context.Context, recipient string, afterSeq int64, limit int, wait time.Duration) (mailEventPage, error)
+	MailboxOriginal(ctx context.Context, recipient, messageID string) (mailOriginal, error)
 }
 
 // mailOriginal is the one RFC 5322 message bound to an already matched task.
@@ -178,8 +204,83 @@ func (c *mailWatchClient) Original(ctx context.Context, id string) (mailOriginal
 	if !validMailTaskID(id) {
 		return mailOriginal{}, errMailWatchRejected
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		c.baseURL+"/v1/tasks/"+url.PathEscape(id)+"/original", nil)
+	return c.fetchOriginal(ctx, "/v1/tasks/"+url.PathEscape(id)+"/original")
+}
+
+// MailboxEvents queries the managed mailbox event stream after afterSeq.
+func (c *mailWatchClient) MailboxEvents(ctx context.Context, recipient string, afterSeq int64, limit int, wait time.Duration) (mailEventPage, error) {
+	recipient = strings.ToLower(strings.TrimSpace(recipient))
+	if !validMailbox(recipient) {
+		return mailEventPage{}, errMailWatchRejected
+	}
+	if afterSeq < 0 {
+		afterSeq = 0
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	q := url.Values{
+		"recipient": {recipient},
+		"after_seq": {itoaInt64(afterSeq)},
+		"limit":     {itoaInt(limit)},
+	}
+	waitMS := int(wait / time.Millisecond)
+	if waitMS > 0 {
+		if waitMS > 15000 {
+			waitMS = 15000
+		}
+		q.Set("wait_ms", itoaInt(waitMS))
+	}
+	timeout := 12 * time.Second
+	if wait > 0 {
+		timeout += wait
+	}
+	body, status, err := c.requestWithTimeout(ctx, http.MethodGet, "/v1/mailbox/events?"+q.Encode(), nil, timeout)
+	if err != nil {
+		return mailEventPage{}, err
+	}
+	if status != http.StatusOK {
+		return mailEventPage{}, statusError(status)
+	}
+	var page mailEventPage
+	if len(body) == 0 || json.Unmarshal(body, &page) != nil || page.Events == nil || len(page.Events) > 100 {
+		return mailEventPage{}, errors.New("Local Mail Watch 返回了无效的事件列表")
+	}
+	if !sameMailbox(page.Recipient, recipient) {
+		return mailEventPage{}, errors.New("Local Mail Watch 返回的事件收件人与请求不一致")
+	}
+	last := afterSeq
+	for _, ev := range page.Events {
+		if ev.Seq <= last || !sameMailbox(ev.Recipient, recipient) || !validMailMessageID(ev.SHA256) || (ev.Folder != "INBOX" && ev.Folder != "SPAM") {
+			return mailEventPage{}, errors.New("Local Mail Watch 返回了无效的邮件事件")
+		}
+		last = ev.Seq
+	}
+	if page.NextSeq != last {
+		return mailEventPage{}, errors.New("Local Mail Watch 返回的游标不一致")
+	}
+	return page, nil
+}
+
+// MailboxOriginal fetches one verified raw RFC 5322 message for a managed recipient.
+func (c *mailWatchClient) MailboxOriginal(ctx context.Context, recipient, messageID string) (mailOriginal, error) {
+	recipient = strings.ToLower(strings.TrimSpace(recipient))
+	if !validMailbox(recipient) || !validMailMessageID(messageID) {
+		return mailOriginal{}, errMailWatchRejected
+	}
+	q := url.Values{"recipient": {recipient}}
+	orig, err := c.fetchOriginal(ctx, "/v1/mailbox/messages/"+url.PathEscape(messageID)+"/original?"+q.Encode())
+	if err != nil {
+		return mailOriginal{}, err
+	}
+	if !sameMailbox(orig.Recipient, recipient) {
+		return mailOriginal{}, errMailOriginalInvalid
+	}
+	return orig, nil
+}
+
+func (c *mailWatchClient) fetchOriginal(ctx context.Context, path string) (mailOriginal, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
 		return mailOriginal{}, errMailWatchRejected
 	}
@@ -244,6 +345,10 @@ func (c *mailWatchClient) Original(ctx context.Context, id string) (mailOriginal
 }
 
 func (c *mailWatchClient) request(ctx context.Context, method, path string, body any) ([]byte, int, error) {
+	return c.requestWithTimeout(ctx, method, path, body, c.http.Timeout)
+}
+
+func (c *mailWatchClient) requestWithTimeout(ctx context.Context, method, path string, body any, timeout time.Duration) ([]byte, int, error) {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -261,7 +366,11 @@ func (c *mailWatchClient) request(ctx context.Context, method, path string, body
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := c.http.Do(request)
+	client := *c.http
+	if timeout > 0 {
+		client.Timeout = timeout
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, 0, err
@@ -277,6 +386,28 @@ func (c *mailWatchClient) request(ctx context.Context, method, path string, body
 		return nil, response.StatusCode, statusError
 	}
 	return data, response.StatusCode, nil
+}
+
+func itoaInt64(value int64) string {
+	if value == 0 {
+		return "0"
+	}
+	negative := value < 0
+	if negative {
+		value = -value
+	}
+	var digits [24]byte
+	index := len(digits)
+	for value > 0 {
+		index--
+		digits[index] = byte('0' + value%10)
+		value /= 10
+	}
+	if negative {
+		index--
+		digits[index] = '-'
+	}
+	return string(digits[index:])
 }
 
 func statusError(status int) error {

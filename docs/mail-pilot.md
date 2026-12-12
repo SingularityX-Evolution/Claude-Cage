@@ -17,9 +17,11 @@ the browser.
 | `LOCAL_MAIL_WATCH_TOKEN` | Service-to-service bearer token. |
 | `CAGE_MAIL_TEST_ENTRY` | Set to `1` to expose the isolated test-task binding entry. Leave unset in production. |
 
-The pilot uses a [fixed SSH loopback channel](mail-watch-channel.md). Changing
-the endpoint or credential requires a workbench restart. A request never follows a redirect, so the
-bearer token stays on the configured origin.
+The pilot uses the [host-native Tailcat private channel](mail-watch-channel.md)
+(`http://mailwatch.mini.tailcat`, mapped directly to Mac mini `18746` over
+userspace WireGuard with no TUN or `/etc/hosts`). Changing the endpoint or
+credential requires a workbench restart. A request never follows a redirect, so
+the bearer token stays on the configured origin.
 
 ## Server-owned mailbox mapping
 
@@ -47,7 +49,70 @@ route, and the isolated test entry accepts only an account listed there and
 whose mailbox is also present in `accounts`. Public input never grants an
 account permission.
 
-## Managed task state
+## Continuous backfill and realtime cursor sync
+
+Instead of requiring operators or employees to manually start a 5-minute
+watch task before requesting a login email, `LocalMailWatch` and Cage run a
+continuous, strictly scoped backfill + `historyId` incremental sync pipeline:
+
+### Mac mini `LocalMailWatch` security boundary & sync contract
+
+1. **Strict managed mailbox allowlist**: `LocalMailWatch` loads a `0600`
+   `managed_mailboxes.json` allowlist (`managed_recipients` / `managed_domains`).
+   The aggregator Gmail account itself is unconditionally excluded even if
+   misconfigured. Any email addressed to the personal aggregator inbox, an
+   unlisted recipient, multiple `To` recipients, a mismatched `X-Original-To` /
+   `Delivered-To` header, or `TRASH`/`SENT`/`DRAFT` is dropped immediately and
+   never inserted into SQLite or saved to disk.
+2. **Idempotent SQLite index & `0600` originals**: Verified managed messages
+   are written atomically as `0600` `<sha256>.eml` files under `originals/` and
+   indexed in `synced_messages` (`seq` monotonic cursor, `gmail_message_id`
+   `UNIQUE` for idempotent `INSERT OR IGNORE`).
+3. **Initial backfill + `historyId` incremental loop + `404` recovery**: On
+   first start (or when the managed allowlist fingerprint expands),
+   `LocalMailWatch` captures the current Gmail `historyId`, runs targeted
+   managed-recipient `messages.list` backfill, and then polls
+   `users.history.list(startHistoryId=..., historyTypes=['messageAdded'])`. If
+   Gmail returns `404` (expired `historyId`), it automatically runs an
+   idempotent recovery backfill and resets the cursor with zero missed or
+   duplicated emails.
+4. **Minimum-privilege per-recipient API** (Bearer token required):
+   - `GET /v1/mailbox/events?recipient=<addr>&after_seq=<seq>&limit=<n>[&wait_ms=<ms>]`
+     — requires a single managed `recipient` (`400`/`403` otherwise; no global
+     mailbox listing endpoint exists). Supports optional short long-poll
+     wakeup (`wait_ms`) for sub-second arrival notification.
+   - `GET /v1/mailbox/messages/<sha256-or-seq>/original?recipient=<addr>` —
+     verifies recipient ownership, SHA-256 integrity, and single-recipient `To`
+     header before returning `200 message/rfc822` with `X-Cage-Original-*`
+     headers.
+   - `GET /health` reports only coarse status (`service`, `gmail`, `sync`) and
+     never discloses aggregator or managed email addresses or tokens.
+   - Legacy `/v1/tasks*` routes remain backward-compatible during migration.
+
+### Cage automatic background inbox sync
+
+- For each managed account in `mail-identities.json` (excluding `test_accounts`
+  unless `CAGE_MAIL_TEST_ENTRY=1`), `cage serve` runs an isolated background
+  sync goroutine with a persisted `0600` cursor file at
+  `$CAGE_PROFILE/mail/cursors/<account-id>.json` (bound to the assigned
+  recipient so mailbox reassignment resets cleanly).
+- Every downloaded original is re-validated (SHA-256, MIME, single-recipient
+  `To`) and stored atomically as `0600`
+  `$CAGE_PROFILE/mail/messages/<account-id>/<sha256>.eml`.
+- Transient failures use exponential backoff without advancing the cursor;
+  restarts resume cleanly from the persisted `last_seq`.
+- Under SSO, `GET /api/mail`, `POST /api/mail/accounts/{id}/sync`,
+  `GET /api/mail/accounts/{id}/messages/{message}`, and
+  `POST /api/mail/accounts/{id}/messages/{message}/open-link` enforce strict
+  employee scoping (`401` unauthenticated, `403` unassigned/cross-employee or
+  disabled test account).
+- The 「用户消息」 tab opens directly into the live synced inbox without any
+  manual 5-minute watch button, renders sanitized HTML/text originals, and
+  opens official `https://claude.ai/magic-link#...` sign-in links in the
+  account's built-in Cage browser tab via `/mail-open` while redacting
+  fragments from tabs, events, history, and logs.
+
+## Managed task state (legacy compatibility)
 
 `$CAGE_PROFILE/mail-tasks.json` keeps the current task per account so a restart
 or a transient disconnect resumes the original Local Mail Watch task ID. The

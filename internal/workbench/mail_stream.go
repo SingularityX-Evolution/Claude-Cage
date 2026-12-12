@@ -1,0 +1,359 @@
+package workbench
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"mime"
+	"net/mail"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
+)
+
+const (
+	mailCursorsDirName     = "cursors"
+	mailCursorFileVersion  = 1
+	mailStreamBatchLimit   = 50
+	mailStreamLongPollWait = 5 * time.Second
+	mailStreamBaseRetry    = 2 * time.Second
+	mailStreamMaxRetry     = 60 * time.Second
+)
+
+type mailCursorRecord struct {
+	Version    int    `json:"version"`
+	AccountID  string `json:"account_id"`
+	Recipient  string `json:"recipient"`
+	LastSeq    int64  `json:"last_seq"`
+	LastSyncAt int64  `json:"last_sync_at,omitempty"`
+}
+
+type mailStreamStatus struct {
+	Status     string `json:"sync_status,omitempty"`
+	Error      string `json:"sync_error,omitempty"`
+	LastSyncAt int64  `json:"last_sync_at,omitempty"`
+	LastSeq    int64  `json:"-"`
+}
+
+type mailAccountStream struct {
+	accountID string
+	recipient string
+	cursorDir string
+	service   mailStreamService
+	messages  *mailMessageStore
+	now       func() time.Time
+	longPoll  time.Duration
+
+	syncMu sync.Mutex // serializes sync passes for this single account
+
+	mu         sync.RWMutex
+	loaded     bool
+	lastSeq    int64
+	lastSyncAt int64
+	status     string
+	lastErr    string
+}
+
+func newMailAccountStream(profile, accountID, recipient string, service mailStreamService, messages *mailMessageStore) *mailAccountStream {
+	return &mailAccountStream{
+		accountID: accountID,
+		recipient: strings.ToLower(strings.TrimSpace(recipient)),
+		cursorDir: filepath.Join(profile, mailMessageDirName, mailCursorsDirName),
+		service:   service,
+		messages:  messages,
+		now:       time.Now,
+		longPoll:  mailStreamLongPollWait,
+		status:    "syncing",
+	}
+}
+
+func (s *mailAccountStream) cursorPath() string {
+	return filepath.Join(s.cursorDir, s.accountID+".json")
+}
+
+func (s *mailAccountStream) loadCursorLocked() error {
+	if s.loaded {
+		return nil
+	}
+	path := s.cursorPath()
+	err := host.CheckPrivateFile(path)
+	if os.IsNotExist(err) {
+		s.loaded = true
+		return nil
+	}
+	if err != nil {
+		return errors.New("无法读取邮箱同步游标")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return errors.New("无法读取邮箱同步游标")
+	}
+	var rec mailCursorRecord
+	if json.Unmarshal(data, &rec) != nil || rec.Version != mailCursorFileVersion || rec.AccountID != s.accountID || rec.LastSeq < 0 {
+		return errors.New("邮箱同步游标已损坏")
+	}
+	// If the account was reassigned to a different mailbox, reset cursor to backfill cleanly.
+	if sameMailbox(rec.Recipient, s.recipient) {
+		s.lastSeq = rec.LastSeq
+		s.lastSyncAt = rec.LastSyncAt
+	} else {
+		s.lastSeq = 0
+		s.lastSyncAt = 0
+	}
+	s.loaded = true
+	return nil
+}
+
+func (s *mailAccountStream) saveCursorLocked() error {
+	if err := host.EnsurePrivateDir(s.cursorDir); err != nil {
+		return errors.New("无法创建邮箱游标目录")
+	}
+	rec := mailCursorRecord{
+		Version:    mailCursorFileVersion,
+		AccountID:  s.accountID,
+		Recipient:  s.recipient,
+		LastSeq:    s.lastSeq,
+		LastSyncAt: s.lastSyncAt,
+	}
+	return writePrivate(s.cursorPath(), rec)
+}
+
+func (s *mailAccountStream) snapshot() mailStreamStatus {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return mailStreamStatus{
+		Status:     s.status,
+		Error:      s.lastErr,
+		LastSyncAt: s.lastSyncAt,
+		LastSeq:    s.lastSeq,
+	}
+}
+
+func (s *mailAccountStream) hasLocalOriginal(sha256Hex string) bool {
+	if s.messages == nil || !validMailMessageID(sha256Hex) {
+		return false
+	}
+	dir, err := s.messages.accountDir(s.accountID)
+	if err != nil {
+		return false
+	}
+	info, err := os.Lstat(filepath.Join(dir, sha256Hex+".eml"))
+	return err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() > 0
+}
+
+// syncOnce fetches at most one batch of events (with optional long-poll wait),
+// downloads and verifies every missing .eml original into 0600 storage, and
+// persists the cursor atomically after each event.
+func (s *mailAccountStream) syncOnce(ctx context.Context, wait time.Duration) (hasMore bool, err error) {
+	if s.service == nil || s.messages == nil {
+		return false, errors.New("邮件服务尚未配置")
+	}
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
+	s.mu.Lock()
+	if loadErr := s.loadCursorLocked(); loadErr != nil {
+		s.status = "error"
+		s.lastErr = loadErr.Error()
+		s.mu.Unlock()
+		return false, loadErr
+	}
+	afterSeq := s.lastSeq
+	s.mu.Unlock()
+
+	page, err := s.service.MailboxEvents(ctx, s.recipient, afterSeq, mailStreamBatchLimit, wait)
+	if err != nil {
+		notice, permanent := classifyStreamSyncError(err)
+		s.mu.Lock()
+		if permanent {
+			s.status = "error"
+		} else {
+			s.status = "retrying"
+		}
+		s.lastErr = notice
+		s.mu.Unlock()
+		return false, err
+	}
+
+	var eventNotice string
+	for _, ev := range page.Events {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if !s.hasLocalOriginal(ev.SHA256) {
+			origCtx, cancel := context.WithTimeout(ctx, mailSyncRequestTimeout)
+			orig, fetchErr := s.service.MailboxOriginal(origCtx, s.recipient, ev.SHA256)
+			cancel()
+			if fetchErr == nil {
+				fetchErr = validateManagedOriginal(s.recipient, ev.Folder, orig)
+			}
+			if fetchErr == nil {
+				_, fetchErr = s.messages.writeOriginal(s.accountID, orig.SHA256, orig.Data)
+			}
+			if fetchErr != nil {
+				notice, permanent := classifyStreamSyncError(fetchErr)
+				if !permanent && mailWatchStatus(fetchErr) != 404 {
+					// Transient fault: do NOT advance cursor past this event; retry later.
+					s.mu.Lock()
+					s.status = "retrying"
+					s.lastErr = notice
+					s.mu.Unlock()
+					return false, fetchErr
+				}
+				// Missing/invalid/oversized single message: record notice and skip past
+				// so one malformed message never blocks subsequent login emails.
+				eventNotice = notice
+			}
+		}
+		nowMS := s.now().UnixMilli()
+		s.mu.Lock()
+		s.lastSeq = ev.Seq
+		s.lastSyncAt = nowMS
+		saveErr := s.saveCursorLocked()
+		s.mu.Unlock()
+		if saveErr != nil {
+			return false, saveErr
+		}
+	}
+
+	nowMS := s.now().UnixMilli()
+	s.mu.Lock()
+	s.lastSyncAt = nowMS
+	s.status = "connected"
+	s.lastErr = eventNotice
+	if len(page.Events) == 0 {
+		// Persist initial cursor/sync timestamp once synced cleanly.
+		_ = s.saveCursorLocked()
+	}
+	s.mu.Unlock()
+	return page.HasMore, nil
+}
+
+// syncAllCatchup drains any backlog immediately without waiting on long-poll.
+func (s *mailAccountStream) syncAllCatchup(ctx context.Context) error {
+	for range 20 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		more, err := s.syncOnce(ctx, 0)
+		if err != nil {
+			return err
+		}
+		if !more {
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *mailAccountStream) run(ctx context.Context, active func() bool) {
+	delay := mailStreamBaseRetry
+	caughtUp := false
+	for ctx.Err() == nil {
+		if active != nil && !active() {
+			timer := time.NewTimer(5 * time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			continue
+		}
+		wait := time.Duration(0)
+		if caughtUp {
+			wait = s.longPoll
+		}
+		more, err := s.syncOnce(ctx, wait)
+		if err != nil {
+			caughtUp = false
+			if ctx.Err() != nil {
+				return
+			}
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			delay = min(delay*2, mailStreamMaxRetry)
+			continue
+		}
+		delay = mailStreamBaseRetry
+		if more {
+			caughtUp = false
+			continue
+		}
+		caughtUp = true
+		if s.longPoll <= 0 {
+			timer := time.NewTimer(mailStreamBaseRetry)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}
+}
+
+// validateManagedOriginal enforces the same single-recipient MIME and digest
+// boundary on stream-synced originals as task-synced originals.
+func validateManagedOriginal(recipient, folder string, original mailOriginal) error {
+	if !sameMailbox(original.Recipient, recipient) {
+		return errMailOriginalInvalid
+	}
+	if folder != "" && !strings.EqualFold(original.Folder, folder) {
+		return errMailOriginalInvalid
+	}
+	if len(original.Data) == 0 || len(original.Data) > mailOriginalMaxBytes {
+		return errMailOriginalTooLarge
+	}
+	if !validMailMessageID(original.SHA256) {
+		return errMailOriginalInvalid
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(original.Data))
+	if err != nil {
+		return errMailOriginalInvalid
+	}
+	if raw := message.Header.Get("Content-Type"); strings.TrimSpace(raw) != "" {
+		mediaType, _, err := mime.ParseMediaType(raw)
+		if err != nil || mediaType == "" {
+			return errMailOriginalInvalid
+		}
+		if strings.HasPrefix(mediaType, "multipart/") && !strings.Contains(raw, "boundary=") {
+			return errMailOriginalInvalid
+		}
+	}
+	recipients, err := mail.ParseAddressList(decodeMailHeader(message.Header.Get("To")))
+	if err != nil || len(recipients) != 1 || !sameMailbox(recipients[0].Address, recipient) {
+		return errMailOriginalInvalid
+	}
+	if _, err := parseMailMessage("", original.SHA256, original.Data, time.Unix(0, 0)); err != nil {
+		return errMailOriginalInvalid
+	}
+	return nil
+}
+
+func classifyStreamSyncError(err error) (notice string, permanent bool) {
+	switch {
+	case errors.Is(err, errMailWatchUnauthorized):
+		return "邮件服务鉴权失败，请联系管理员检查服务凭据", true
+	case errors.Is(err, errMailOriginalForbidden):
+		return "邮件服务拒绝访问该受管邮箱，请检查白名单与权限配置", true
+	case errors.Is(err, errMailOriginalTooLarge):
+		return "部分邮件原件超过大小上限，已跳过", true
+	case errors.Is(err, errMailOriginalInvalid):
+		return "部分邮件原件校验未通过，已跳过", true
+	case errors.Is(err, errMailWatchUnavailable):
+		return "邮件服务暂时不可用，正在自动重连", false
+	default:
+		return "邮件同步遇到临时错误，正在自动重试", false
+	}
+}

@@ -1,6 +1,29 @@
 import { translate } from "./message-catalog.mjs";
 
-export const MAIL_POLL_INTERVAL_MS = 5000;
+export const MAIL_POLL_INTERVAL_MS = 3000;
+
+const syncLabels = {
+  connected: "实时同步中",
+  syncing: "正在同步历史邮件",
+  retrying: "正在重新连接",
+  error: "同步异常",
+  unassigned: "未分配接收邮箱",
+  unconfigured: "未配置邮件服务",
+};
+
+export function mailSyncStatusLabel(account) {
+  const status = account?.sync_status || "";
+  if (syncLabels[status]) return translate(syncLabels[status]);
+  return account?.mailbox ? translate("自动收信") : translate("未分配接收邮箱");
+}
+
+export function mailSyncStatusTone(account) {
+  const status = account?.sync_status || "";
+  if (status === "connected") return "received";
+  if (status === "error") return "error";
+  if (status === "syncing" || status === "retrying") return "pending";
+  return "idle";
+}
 
 const taskLabels = {
   pending: "等待验证邮件",
