@@ -13,12 +13,12 @@ the browser.
 
 | Variable | Meaning |
 | --- | --- |
-| `LOCAL_MAIL_WATCH_BASE_URL` | Current administrator-configured service origin. HTTPS is required; plain HTTP is accepted only for loopback tests. |
+| `LOCAL_MAIL_WATCH_BASE_URL` | Administrator-configured service origin. HTTPS is required except on loopback, including the pilot SSH forward. |
 | `LOCAL_MAIL_WATCH_TOKEN` | Service-to-service bearer token. |
 | `CAGE_MAIL_TEST_ENTRY` | Set to `1` to expose the isolated test-task binding entry. Leave unset in production. |
 
-Changing the temporary tunnel hostname or the token is a configuration change
-followed by a workbench restart. A request never follows a redirect, so the
+The pilot uses a [fixed SSH loopback channel](mail-watch-channel.md). Changing
+the endpoint or credential requires a workbench restart. A request never follows a redirect, so the
 bearer token stays on the configured origin.
 
 ## Server-owned mailbox mapping

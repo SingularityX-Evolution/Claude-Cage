@@ -45,6 +45,6 @@ export default function EmployeeWorkbench() {
     </section>
     {desktop && <div className="sso-desktop"><DesktopPane account={desktop} visible focused
       onControl={ignoreControl} close={() => setDesktop(null)} /></div>}
-    <MailPanel />
+    <MailPanel onOpenDesktop={id => setDesktop({ id })} />
   </main>;
 }

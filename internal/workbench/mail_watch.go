@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -51,8 +50,7 @@ type mailWatchConfig struct {
 
 // loadMailWatchConfig reads the two server-side variables and rejects values
 // that would make a bearer token travel somewhere unsafe. Plain HTTP is only
-// accepted for a loopback test service; the temporary public tunnel endpoint is
-// always HTTPS and can be replaced without restarting the workbench code.
+// accepted on loopback, including the local SSH forward.
 func loadMailWatchConfig(lookup func(string) (string, bool)) (mailWatchConfig, error) {
 	base := ""
 	token := ""
@@ -72,19 +70,11 @@ func loadMailWatchConfig(lookup func(string) (string, bool)) (mailWatchConfig, e
 	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return mailWatchConfig{}, errors.New("Local Mail Watch 服务地址无效")
 	}
-	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && mailWatchLoopback(parsed.Hostname())) {
+	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLoopbackHost(parsed.Hostname())) {
 		return mailWatchConfig{}, errors.New("Local Mail Watch 服务地址必须使用 HTTPS")
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
 	return mailWatchConfig{baseURL: strings.TrimRight(parsed.String(), "/"), token: token}, nil
-}
-
-func mailWatchLoopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 type mailTaskView struct {
@@ -126,10 +116,10 @@ func newMailWatchClient(config mailWatchConfig) *mailWatchClient {
 		baseURL: config.baseURL,
 		token:   config.token,
 		http: &http.Client{
-			Timeout: 8 * time.Second,
+			Timeout:   8 * time.Second,
+			Transport: serviceHTTPTransport,
 			// A redirected bearer token would leave the configured host. The
-			// temporary tunnel endpoint may rotate, but only an administrator
-			// changes the address.
+			// configured origin is controlled by the administrator.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}

@@ -119,7 +119,7 @@ sudo tee /etc/workbench/openbox.xml >/dev/null <<'WINDOW_CONFIG'
 <focus><focusNew>yes</focusNew><followMouse>no</followMouse></focus>
 <desktops><number>1</number></desktops>
 <keyboard></keyboard><mouse></mouse>
-<applications><application type="normal"><decor>no</decor><maximized>yes</maximized></application></applications>
+<applications><application type="normal"><decor>no</decor><maximized>yes</maximized><fullscreen>yes</fullscreen></application></applications>
 </openbox_config>
 WINDOW_CONFIG
 sudo tee /etc/systemd/system/browser-window-manager.service >/dev/null <<'UNIT'
@@ -131,6 +131,7 @@ After=browser-display.service
 User=cage-browser
 Environment=DISPLAY=:77
 ExecStart=/usr/local/libexec/service-log /usr/bin/openbox --config-file /etc/workbench/openbox.xml
+ExecReload=/usr/bin/openbox --reconfigure
 LogNamespace=services
 Restart=on-failure
 UNIT
@@ -189,6 +190,9 @@ Description=Browser web viewer listener
 ListenStream=127.0.0.1:16080
 UNIT
 sudo systemctl daemon-reload
+if systemctl is-active --quiet browser-window-manager.service; then
+  sudo systemctl reload browser-window-manager.service
+fi
 
 if ! grep -q 'WORKBENCH_TERMINAL_PROMPT' /home/cage/.bashrc; then
   sudo tee -a /home/cage/.bashrc >/dev/null <<'PROMPT'

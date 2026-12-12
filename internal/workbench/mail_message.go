@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
@@ -469,7 +470,7 @@ func sanitizeMailHTML(raw string, links []string) (string, []string) {
 					return
 				}
 				links = append(links, safe)
-				out.WriteString(`<a href="` + html.EscapeString(safe) + `" data-mail-link="1" rel="noreferrer noopener">`)
+				out.WriteString(mailAnchor(safe))
 				for child := node.FirstChild; child != nil; child = child.NextSibling {
 					walk(child)
 				}
@@ -521,7 +522,7 @@ func writeMailTextLine(out *strings.Builder, line string) {
 			continue
 		}
 		out.WriteString(html.EscapeString(line[last:match[0]]))
-		out.WriteString(`<a href="` + html.EscapeString(safe) + `" data-mail-link="1" rel="noreferrer noopener">` + html.EscapeString(trimmed) + `</a>`)
+		out.WriteString(mailAnchor(safe) + html.EscapeString(trimmed) + `</a>`)
 		last = match[0] + len(trimmed)
 	}
 	out.WriteString(html.EscapeString(line[last:]))
@@ -561,23 +562,35 @@ func uniqueMailLinks(links []string) []string {
 	return out
 }
 
+// A fragment is valid only for the official sign-in endpoint. Its destination
+// stays out of href so native browser navigation cannot open it on the host.
+func mailAnchor(safe string) string {
+	address := html.EscapeString(safe)
+	if strings.Contains(safe, "#") {
+		return `<a href="#" data-mail-link="1" data-mail-url="` + address + `" rel="noreferrer noopener">`
+	}
+	return `<a href="` + address + `" data-mail-link="1" rel="noreferrer noopener">`
+}
+
 func safeMailWebURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || len(raw) > 2048 || strings.ContainsAny(raw, " \t\r\n") {
+	if raw == "" || len(raw) > 2048 || strings.Contains(raw, `\`) || strings.IndexFunc(raw, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0 {
 		return ""
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.User != nil || parsed.Host == "" || parsed.Fragment != "" {
+	if err != nil || parsed.User != nil || parsed.Host == "" {
+		return ""
+	}
+	if parsed.Fragment != "" && !(parsed.Scheme == "https" && strings.EqualFold(parsed.Host, "claude.ai") && parsed.EscapedPath() == "/magic-link" && parsed.RawQuery == "" && !parsed.ForceQuery) {
 		return ""
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return ""
 	}
-	host := strings.ToLower(parsed.Hostname())
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") {
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
 		return ""
 	}
-	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()) {
 		return ""
 	}
 	return parsed.String()

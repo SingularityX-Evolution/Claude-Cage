@@ -178,10 +178,11 @@ export function SSOGate({ children }) {
     return <SSOEntry error={errorCode ? tr(ssoErrorText(errorCode)) : loadError ? tr(ssoErrorText("provider")) : ""}
       busy={busy} onLogin={login} onRetry={() => { setErrorCode(""); setLoadError(false); void load(); }} configError={false} />;
   }
+  if (status.employee.is_admin) return children;
   return (
     <div className="sso-shell">
       <SSOEmployeeBar employee={status.employee} busy={busy} onLogout={logout} />
-      {status.employee.is_admin ? children : <LocalEmployeeWorkbench />}
+      <LocalEmployeeWorkbench />
     </div>
   );
 }

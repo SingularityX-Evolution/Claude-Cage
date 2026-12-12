@@ -1,4 +1,5 @@
 import net from "node:net";
+import { randomUUID } from "node:crypto";
 
 const official = new Set(["claude.ai", "claude.com", "console.anthropic.com", "platform.claude.com", "platform.anthropic.com"]);
 export function isClaudeSignIn(address, explicitLogin = false) {
@@ -48,7 +49,7 @@ const cdpMethodPattern = /\b(Target|Page|Browser|Storage|Runtime|Emulation|Input
 // the exact failing protocol method instead of collapsing it to "[host]".
 export function formatCDPDiagnostic(error) {
   const message = String(error?.message || error || "unknown error");
-  return message.replace(cdpMethodPattern, "$1/$2");
+  return message.replace(/https?:\/\/[^\s]+/gi, "[url]").replace(cdpMethodPattern, "$1/$2");
 }
 
 function canonicalLoginLanguage(value) {
@@ -67,12 +68,13 @@ function canonicalLoginLanguage(value) {
 // A login controls only its own targets. Even in a regular profile, redirects
 // and popup URLs must never expose codes or state to the controller.
 export class LoginBrowser {
-  constructor(cdp, cookies, { commandTimeout = 12000, navigateTimeout = 30000, navigateWait = 3000 } = {}) {
+  constructor(cdp, cookies, { commandTimeout = 12000, navigateTimeout = 30000, navigateWait = 3000, syncVisibility } = {}) {
     this.cookies = cookies;
     this.cdp = cdp;
     this.commandTimeout = commandTimeout;
     this.navigateTimeout = navigateTimeout;
     this.navigateWait = navigateWait;
+    this.syncVisibility = syncVisibility;
     this.logins = new Map();
     this.contexts = new Map();
     this.targets = new Map();
@@ -102,13 +104,14 @@ export class LoginBrowser {
   async open(login, address, activate, { private: privateLogin = true, route, account, language, external = false } = {}) {
     if (typeof login !== "string" || !/^[a-f0-9-]{16,64}$/.test(login)) throw new Error("登录任务无效");
     const url = new URL(address);
-    if (url.protocol !== "https:" || url.username || url.password || url.port ||
-        !(external && route || official.has(url.hostname) || isClaudeSignIn(address, true))) throw new Error("仅可打开官方登录地址");
     // Reuse the regular browser for the default route. A bound account can
     // restore only the selected account's cookies.
     const key = account || route;
     if (key && !/^[a-f0-9]{24}$/.test(key)) throw new Error("授权账号无效");
     if (route && !/^[a-f0-9]{24}$/.test(route)) throw new Error("账号出口无效");
+    const allowed = external && key ? ["http:", "https:"].includes(url.protocol) :
+      url.protocol === "https:" && !url.port && (official.has(url.hostname) || isClaudeSignIn(address, true));
+    if (!allowed || url.username || url.password) throw new Error("仅可打开官方登录地址");
     const preferredLanguage = key && canonicalLoginLanguage(language);
     let stage = "finish-previous";
     let profile, proxy, createdProfile = false;
@@ -142,7 +145,7 @@ export class LoginBrowser {
       }
       const context = profile ? { browserContextId: profile.browserContextId } : {};
       stage = "create-target";
-      const { targetId } = await this.cdp("Target.createTarget", { ...context, url: "about:blank", newWindow: true }, undefined, this.commandTimeout);
+      const { targetId } = await this.cdp("Target.createTarget", { ...context, url: "about:blank", newWindow: true, windowState: "fullscreen" }, undefined, this.commandTimeout);
       // Keep the original request only in this live browser session. The host
       // receives a button state and never receives the OAuth query string.
       if (!external && official.has(url.hostname) && /^\/(?:cai\/)?oauth\/authorize\/?$/.test(url.pathname) && url.search) {
@@ -154,8 +157,7 @@ export class LoginBrowser {
       const sessionId = await activate({ targetId, ...context, type: "page", url: url.href });
       if (preferredLanguage) {
         stage = "account-language";
-        await this.cdp("Network.enable", {}, sessionId, this.commandTimeout);
-        await this.cdp("Network.setExtraHTTPHeaders", { headers: { "Accept-Language": preferredLanguage } }, sessionId, this.commandTimeout);
+        await this.setLanguage(sessionId, preferredLanguage);
       }
       stage = "navigate";
       await this.navigate(url.href, sessionId);
@@ -177,12 +179,61 @@ export class LoginBrowser {
     }
   }
 
+  async setLanguage(sessionId, language) {
+    await this.cdp("Network.enable", {}, sessionId, this.commandTimeout);
+    await this.cdp("Network.setExtraHTTPHeaders", { headers: { "Accept-Language": language } }, sessionId, this.commandTimeout);
+  }
+
+  async openMailLink(address, activate, { route, account, language } = {}) {
+    if (typeof account !== "string" || !/^[a-f0-9]{24}$/.test(account)) throw new Error("授权账号无效");
+    if (route !== undefined && route !== "" && (typeof route !== "string" || !/^[a-f0-9]{24}$/.test(route))) throw new Error("账号出口无效");
+    const preferredLanguage = canonicalLoginLanguage(language);
+    const url = new URL(address);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("邮件链接无效");
+    const signIn = isClaudeSignIn(url.href, true);
+    if ((url.protocol !== "https:" || url.port) && isClaudeSignIn("https://" + url.hostname + url.pathname, true)) {
+      throw new Error("官方登录地址无效");
+    }
+    const profileKey = (route || "shared") + ":" + account;
+    const entries = signIn ? [...this.logins.values()].reverse().filter(e => !e.external && e.key === account) : [];
+    const matching = entries.filter(e => e.profileKey === profileKey);
+    const entry = matching.find(e => e.authorization) || matching[0];
+    if (!entry) {
+      if (entries.length) throw new Error("账号出口已更改，请重新开始授权");
+      const tab = await this.open(randomUUID(), url.href, activate, { private: false, route, account, language: preferredLanguage, external: !signIn });
+      return { ...tab, login: signIn, ...(signIn ? { title: "账号授权" } : {}) };
+    }
+
+    const { browserContextId } = entry.profile;
+    const { targetInfos } = await this.cdp("Target.getTargets", {}, undefined, this.commandTimeout);
+    const live = new Set(targetInfos.filter(t => t.type === "page" && t.browserContextId === browserContextId).map(t => t.targetId));
+    let id = entry.authorization?.targetId;
+    if (!entry.targets.has(id) || !live.has(id)) id = [...entry.targets].find(target => live.has(target));
+    if (!id) {
+      const created = await this.cdp("Target.createTarget", { url: "about:blank", browserContextId, newWindow: true, windowState: "fullscreen" }, undefined, this.commandTimeout);
+      id = created.targetId;
+      entry.targets.add(id);
+      this.targets.set(id, entry);
+    }
+    if (entry.authorization) entry.authorization.targetId = id;
+    const sessionId = await activate({ targetId: id, browserContextId, type: "page", url: url.origin });
+    if (preferredLanguage) await this.setLanguage(sessionId, preferredLanguage);
+    const navigation = await this.navigate(url.href, sessionId);
+    if (navigation?.errorText) throw new Error("授权页面未能打开");
+    return { id, incognito: Boolean(entry.private), login: true, title: "账号授权" };
+  }
+
   async navigate(url, sessionId) {
     // Page.navigate waits for response headers/commit, which on a slow proxy
     // can exceed a short command timeout. Once the prepared tab is active and
     // navigation has been dispatched, wait briefly for immediate CDP errors
     // without destroying the tab if the remote server is still responding.
-    const navigation = Promise.resolve(this.cdp("Page.navigate", { url }, sessionId, this.navigateTimeout));
+    const navigation = Promise.resolve(this.cdp("Page.navigate", { url }, sessionId, this.navigateTimeout)).then(async result => {
+      // The window manager can finish mapping a new context after activation.
+      // Reconcile the current selection even if navigation outlives our wait.
+      if (!result?.errorText) await this.syncVisibility?.();
+      return result;
+    });
     let deferred = false;
     let waitTimer, result;
     try {
@@ -231,7 +282,7 @@ export class LoginBrowser {
     const dispose = profile && --profile.users === 0;
     if (dispose) {
       this.contexts.delete(profile.browserContextId);
-      this.accountProfiles.delete(entry.profileKey);
+      if (this.accountProfiles.get(entry.profileKey) === profile) this.accountProfiles.delete(entry.profileKey);
     }
     for (const id of entry.targets) this.targets.delete(id);
     try {

@@ -58,7 +58,16 @@ export class BrowserVisibility {
     if (bounds.windowState === "minimized") {
       await this.setBounds(windowId, { windowState: "normal" }, { allowMaximized: true });
     }
-    await this.setBounds(windowId, { windowState: "fullscreen" });
+    try {
+      await this.setBounds(windowId, { windowState: "fullscreen" });
+    } catch (error) {
+      // Restoring a minimized window can leave it maximized. Some Chromium
+      // versions require an observed normal state before entering fullscreen.
+      const { bounds: current } = await this.cdp("Browser.getWindowBounds", { windowId });
+      if (current.windowState !== "maximized") throw error;
+      await this.setBounds(windowId, { windowState: "normal" });
+      await this.setBounds(windowId, { windowState: "fullscreen" });
+    }
     return true;
   }
 

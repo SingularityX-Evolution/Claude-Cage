@@ -98,7 +98,7 @@ export function useMail(visible) {
   return { state, error, busy, load, createTask, createTestTask, openLink, retrySync };
 }
 
-export function MailPanel({ visible = true, onStatus }) {
+export function MailPanel({ visible = true, onStatus, onOpenTab, onOpenDesktop }) {
   const tr = useTranslation();
   const language = activeInterfaceLanguage();
   const { state, error, busy, load, createTask, createTestTask, openLink, retrySync } = useMail(visible);
@@ -180,9 +180,11 @@ export function MailPanel({ visible = true, onStatus }) {
       return;
     }
     try {
-      await openLink(account.account_id, message.id, target);
+      const result = await openLink(account.account_id, message.id, target);
       setNotice(tr("已在{0}的账号浏览器中打开链接。", mailAccountName(account)));
       onStatus?.(tr("已在账号浏览器中打开链接"));
+      if (result?.tab?.id) onOpenTab?.(result.tab);
+      else if (result?.desktop_instance_id) onOpenDesktop?.(result.desktop_instance_id);
     } catch (e) {
       setNotice(e.message);
     }

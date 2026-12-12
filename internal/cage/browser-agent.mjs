@@ -113,7 +113,9 @@ let navigation = { id: "", back: false, forward: false }, navigationSequence = 0
 const auditExclusions = new Set();
 const auditCreations = new Set(), deferredTargetInfo = new Map();
 let openingTargets = 0;
-const loginBrowser = new LoginBrowser(cdp, new AccountLoginCookies("/home/cage-browser/LoginProfiles"));
+const loginBrowser = new LoginBrowser(cdp, new AccountLoginCookies("/home/cage-browser/LoginProfiles"), {
+  syncVisibility: syncMappedWindows,
+});
 const privateBrowser = new PrivateBrowser(cdp, downloadPath);
 const browserExtensions = new BrowserExtensions({ directory: "/home/cage-browser", cdp, control: splitController, protectedID: extensionId });
 const browserHistory = new BrowserHistory({ cdp, control: splitController });
@@ -154,6 +156,15 @@ function canHideBrowser() {
   return true;
 }
 const visibility = new BrowserVisibility(cdp, () => [...targets.keys()], canHideBrowser, () => activeId);
+async function syncMappedWindows() {
+  try {
+    await visibility.sync();
+  } catch (error) {
+    // A closing window can race this pass. Keep the navigated tab available
+    // for the next viewer visibility change.
+    console.error("Browser window sync after navigation:", formatCDPDiagnostic(error));
+  }
+}
 let checkingBrowserViewers = false;
 setInterval(() => {
   if (!ready || visibility.visible || checkingBrowserViewers) return;
@@ -592,6 +603,7 @@ async function newTab(url = homeURL, incognito = false) {
         await activate(tab.targetId, true);
       });
       await cdp("Page.navigate", { url: address }, await session(result.id), 12000);
+      await syncMappedWindows();
       return result;
     }
     const { targetId } = await cdp("Target.createTarget", {
@@ -603,6 +615,7 @@ async function newTab(url = homeURL, incognito = false) {
       targets.set(targetId, { targetId, type: "page", url: "about:blank", title: "" });
     await activate(targetId, true);
     await cdp("Page.navigate", { url: address }, await session(targetId), 12000);
+    await syncMappedWindows();
     return { id: targetId };
   } finally {
     openingTargets--;
@@ -968,16 +981,19 @@ const server = http.createServer(async (req, res) => {
         catch (error) { return { vaultError: error.message }; }
       }
       const accountHome = input.account && (input.url === "https://claude.ai" || input.url === "https://claude.ai/");
-      if (req.url === "/login-open" || (req.url === "/new" && (input.route || accountHome || isClaudeSignIn(input.url)))) {
+      if (req.url === "/mail-open" || req.url === "/login-open" || (req.url === "/new" && (input.route || accountHome || isClaudeSignIn(input.url)))) {
         const external = req.url === "/new" && !isClaudeSignIn(input.url);
         const privateLogin = !external && !existsSync("/etc/workbench/login-browser-mode");
         openingTargets++;
         try {
-          return await loginBrowser.open(input.login || randomUUID(), input.url, async tab => {
+          const activateLogin = async tab => {
             targets.set(tab.targetId, loginBrowser.tab(tab));
             await activate(tab.targetId, true);
             return session(tab.targetId);
-          }, { private: privateLogin, route: input.route, account: input.account, language: input.language, external });
+          };
+          const options = { route: input.route, account: input.account, language: input.language };
+          if (req.url === "/mail-open") return await loginBrowser.openMailLink(input.url, activateLogin, options);
+          return await loginBrowser.open(input.login || randomUUID(), input.url, activateLogin, { ...options, private: privateLogin, external });
         } finally {
           openingTargets--;
         }

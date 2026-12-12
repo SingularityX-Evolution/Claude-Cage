@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { parseHTML } from "linkedom";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { createServer } from "vite";
 import {
   formatRemaining,
   isPlainWebLink,
@@ -83,5 +88,53 @@ test("link extraction only returns anchors marked by the sanitizer", () => {
   };
   const event = { target: { closest: (selector) => (selector === "a[data-mail-link]" ? anchor : null) } };
   assert.equal(messageLinkTarget(event), "https://example.com/");
+  const fixture = "https://claude.ai/magic-link#fixture";
+  anchor.getAttribute = name => ({ href: "#", "data-mail-url": fixture })[name];
+  assert.equal(messageLinkTarget(event), fixture);
   assert.equal(messageLinkTarget({ target: { closest: () => null } }), "");
+});
+
+test("clicking a message link opens the returned browser tab or assigned employee desktop", async t => {
+  const { window } = parseHTML("<html><body><div id='root'></div></body></html>");
+  Object.assign(globalThis, {
+    window, Event: window.Event, document: window.document, location: new URL("http://localhost/"),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  window.location = globalThis.location;
+  const vite = await createServer({
+    root: fileURLToPath(new URL("../", import.meta.url)), configFile: false, appType: "custom",
+    server: { middlewareMode: true, hmr: false, watch: null },
+  });
+  t.after(() => vite.close());
+  const { MailPanel } = await vite.ssrLoadModule("/src/mail.jsx");
+  const { setClientContext } = await vite.ssrLoadModule("/src/client-context.mjs");
+  setClientContext({ mode: "local", connection_id: "local" });
+  const address = "https://claude.ai/magic-link#fixture";
+  const tab = { id: "native", kind: "web", login: true, incognito: false, title: "账号授权" };
+  let result = { opened: true, tab };
+  const opened = [];
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    if (path === "/api/mail") return Response.json({ accounts: [
+      { account_id: "assigned", messages: [{ id: "letter", subject: "Verification" }] },
+    ] });
+    if (path === "/api/mail/accounts/assigned/messages/letter") return Response.json({
+      id: "letter", body_html: `<a data-mail-link data-mail-url="${address}" href="#">Sign in</a>`,
+    });
+    assert.equal(path, "/api/mail/accounts/assigned/messages/letter/open-link");
+    assert.deepEqual(JSON.parse(options.body), { url: address });
+    return Response.json(result);
+  });
+  const element = document.querySelector("#root");
+  const root = createRoot(element);
+  t.after(() => act(() => root.unmount()));
+  await act(() => root.render(React.createElement(MailPanel, {
+    onOpenTab: value => opened.push(["tab", value]),
+    onOpenDesktop: id => opened.push(["desktop", id]),
+  })));
+  await act(() => element.querySelector(".mail-message-subject").click());
+  const link = element.querySelector("a[data-mail-link]");
+  await act(() => link.click());
+  result = { opened: true, desktop_instance_id: "assigned" };
+  await act(() => link.click());
+  assert.deepEqual(opened, [["tab", tab], ["desktop", "assigned"]]);
 });

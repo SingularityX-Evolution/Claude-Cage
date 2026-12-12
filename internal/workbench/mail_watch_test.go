@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -42,7 +43,12 @@ func TestMailWatchConfigRequiresTrustedServerValues(t *testing.T) {
 	}
 }
 
-func TestMailWatchClientUsesBearerAndKeepsErrorKinds(t *testing.T) {
+func TestMailWatchClientLoopbackWithProxyEnvironment(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	t.Setenv("ALL_PROXY", "http://127.0.0.1:1")
+	data := rawTestOriginal("test-recipient@example.com", "loopback")
+
 	var mu sync.Mutex
 	authorization := ""
 	requests := 0
@@ -63,6 +69,15 @@ func TestMailWatchClientUsesBearerAndKeepsErrorKinds(t *testing.T) {
 		case "/v1/tasks/task-1":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"id":"task-1","recipient":"test-recipient@example.com","started":1000,"expires":301000,"status":"mail_received","folder":"SPAM"}`))
+		case "/v1/tasks/task-1/original":
+			if r.Method != http.MethodGet {
+				t.Errorf("original method %s", r.Method)
+			}
+			w.Header().Set("Content-Type", "message/rfc822")
+			w.Header().Set("X-Cage-Original-Sha256", rawTestDigest(data))
+			w.Header().Set("X-Cage-Original-Recipient", "test-recipient@example.com")
+			w.Header().Set("X-Cage-Original-Folder", "SPAM")
+			_, _ = w.Write(data)
 		case "/v1/tasks/unauthorized":
 			w.WriteHeader(http.StatusUnauthorized)
 		case "/v1/tasks/unavailable":
@@ -83,6 +98,10 @@ func TestMailWatchClientUsesBearerAndKeepsErrorKinds(t *testing.T) {
 	received, err := client.GetTask(t.Context(), "task-1")
 	if err != nil || received.Status != "mail_received" || received.Folder != "SPAM" {
 		t.Fatalf("get: %+v %v", received, err)
+	}
+	original, err := client.Original(t.Context(), received.ID)
+	if err != nil || string(original.Data) != string(data) {
+		t.Fatalf("original fetch: %v", err)
 	}
 	if _, err := client.GetTask(t.Context(), "unauthorized"); !errors.Is(err, errMailWatchUnauthorized) {
 		t.Fatalf("401 not distinguished: %v", err)
@@ -226,5 +245,21 @@ func TestMailWatchClientCreatesTestTaskAtTestEndpoint(t *testing.T) {
 	defer mu.Unlock()
 	if path != "/v1/test-tasks" || auth != "Bearer service-token" || body != `{"recipient":"test-recipient@example.com"}` {
 		t.Fatalf("contract mismatch: path=%q auth=%q body=%q", path, auth, body)
+	}
+}
+
+func TestBypassLoopbackProxy(t *testing.T) {
+	poison := &url.URL{Scheme: "http", Host: "127.0.0.1:1"}
+	proxy := bypassLoopbackProxy(http.ProxyURL(poison))
+	for _, host := range []string{"127.0.0.1:18747", "localhost", "LOCALHOST:17779", "[::1]", "[::1]:18747", "sso.example.org"} {
+		r := httptest.NewRequest(http.MethodGet, "https://"+host+"/", nil)
+		got, err := proxy(r)
+		var want *url.URL
+		if host == "sso.example.org" {
+			want = poison
+		}
+		if got != want || err != nil {
+			t.Errorf("%s: got %v, %v, want %v", host, got, err, want)
+		}
 	}
 }

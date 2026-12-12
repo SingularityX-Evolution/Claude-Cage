@@ -13,6 +13,7 @@ test("login redirects and popups stay private, closing one login leaves the othe
     if (method === "Target.createBrowserContext") return { browserContextId: String(++contexts) };
     if (method === "Target.createTarget") {
       assert.equal(params.url, "about:blank", "login must be prepared before navigation");
+      assert.equal(params.windowState, "fullscreen", "Chromium must create a fullscreen browser window");
       return { targetId: "tab-" + params.browserContextId };
     }
     if (method === "Page.navigate") assert.equal(sessionId, "prepared-page");
@@ -135,6 +136,26 @@ test("slow Page.navigate hands off the live login tab instead of disposing it (#
   assert.deepEqual(disposed, ["ctx-1"]);
 });
 
+test("login visibility is reconciled after a deferred navigation commits", async t => {
+  const navigation = Promise.withResolvers();
+  const synced = Promise.withResolvers();
+  const steps = [];
+  const browser = new LoginBrowser(async method => {
+    if (method === "Target.createBrowserContext") return { browserContextId: "context" };
+    if (method === "Target.createTarget") return { targetId: "target" };
+    if (method === "Page.navigate") return navigation.promise;
+  }, undefined, { navigateWait: 1, syncVisibility: () => { steps.push("sync"); synced.resolve(); } });
+  // The production navigation timer is unref'd. Model the live CDP connection.
+  const connection = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(connection));
+  t.after(() => browser.shutdown());
+  await browser.open("a".repeat(24), "https://claude.ai/login", async () => { steps.push("activate"); return "session"; });
+  assert.deepEqual(steps, ["activate"]);
+  navigation.resolve({});
+  await synced.promise;
+  assert.deepEqual(steps, ["activate", "sync"]);
+});
+
 test("login open failures log stage and redaction-safe CDP method and still clean up (#791)", async () => {
   const cases = [
     {
@@ -188,7 +209,7 @@ test("login open failures log stage and redaction-safe CDP method and still clea
   }
 });
 
-test("formatCDPDiagnostic rewrites only fixed CDP methods and leaves hostnames untouched", () => {
+test("CDP diagnostics retain method names and omit sensitive URLs", () => {
   assert.equal(
     formatCDPDiagnostic(new Error("Browser command timed out: Target.createTarget")),
     "Browser command timed out: Target/createTarget",
@@ -196,6 +217,10 @@ test("formatCDPDiagnostic rewrites only fixed CDP methods and leaves hostnames u
   assert.equal(
     formatCDPDiagnostic(new Error("Browser command timed out: Page.navigate at example.com")),
     "Browser command timed out: Page/navigate at example.com",
+  );
+  assert.equal(
+    formatCDPDiagnostic(new Error("Page.navigate failed at https://claude.ai/magic-link#mail-fixture")),
+    "Page/navigate failed at [url]",
   );
 });
 
@@ -277,5 +302,114 @@ test("invalid login languages fail validation before any browser commands", asyn
       browser.open(account, "https://claude.ai/login", () => {}, { account, language }),
       { name: "Error", message: "Invalid account language" },
     );
+  }
+});
+
+function mailBrowserFixture(t) {
+  const calls = [], targets = new Map(), jars = new Map(), loaded = [];
+  let sequence = 0;
+  const cdp = async (method, params, sessionId) => {
+    calls.push({ method, params, sessionId });
+    switch (method) {
+      case "Target.createBrowserContext": {
+        const id = "context-" + ++sequence;
+        jars.set(id, []);
+        return { browserContextId: id };
+      }
+      case "Target.createTarget": {
+        if (params.newWindow) assert.equal(params.windowState, "fullscreen");
+        const tab = { targetId: "tab-" + ++sequence, type: "page", browserContextId: params.browserContextId };
+        targets.set(tab.targetId, tab);
+        return tab;
+      }
+      case "Target.getTargets": return { targetInfos: [...targets.values()] };
+      case "Storage.setCookies": jars.set(params.browserContextId, params.cookies); break;
+      case "Storage.getCookies": return { cookies: jars.get(params.browserContextId) };
+    }
+    return {};
+  };
+  const browser = new LoginBrowser(cdp, {
+    load: async account => { loaded.push(account); return [{ name: "fixture", value: account, domain: "example.test" }]; },
+    save: async () => {},
+  });
+  t.after(() => browser.shutdown());
+  const activate = async tab => {
+    const snapshot = browser.tab(tab);
+    if (snapshot.login) assert.doesNotMatch(JSON.stringify(snapshot), /#|state=/);
+    return tab.targetId;
+  };
+  return { browser, cdp, calls, targets, jars, loaded, activate };
+}
+
+test("mail reuses the live authorization tab and repairs a missing target in its original context", async t => {
+  const { browser, cdp, calls, targets, activate } = mailBrowserFixture(t);
+  const account = "a".repeat(24), options = { account, route: account, language: "ms-MY" };
+  const oauth = "https://claude.ai/oauth/authorize?state=fixture";
+  const magic = "https://claude.ai/magic-link#mail-fixture";
+  const original = await browser.open(account, oauth, activate, options);
+  const entry = browser.logins.get(account), browserContextId = entry.profile.browserContextId;
+  const popup = await cdp("Target.createTarget", { browserContextId });
+  browser.tab({ ...popup, openerId: original.id, url: "about:blank" });
+  for (const expected of [original.id, popup.targetId, null]) {
+    const result = await browser.openMailLink(magic, activate, options);
+    if (expected) assert.equal(result.id, expected);
+    else assert.equal(targets.get(result.id).browserContextId, browserContextId);
+    assert.deepEqual(result, { id: result.id, incognito: true, login: true, title: "账号授权" });
+    assert.equal(browser.logins.get(account), entry);
+    assert.equal(entry.authorization.targetId, result.id);
+    const snapshot = browser.tab({ targetId: result.id, url: magic, title: "private" });
+    assert.equal(snapshot.url, "https://claude.ai");
+    assert.equal(snapshot.title, "账号授权");
+    assert.equal(calls.at(-2).params.headers["Accept-Language"], "ms-MY");
+    assert.deepEqual(calls.at(-1), { method: "Page.navigate", params: { url: magic }, sessionId: result.id });
+    assert.ok(browser.tab({ targetId: result.id, url: "https://claude.ai/new" }).resumeAuthorization);
+    await browser.resumeAuthorization(result.id, id => id);
+    assert.equal(calls.at(-1).params.url, oauth);
+    targets.delete(result.id);
+  }
+  await assert.rejects(browser.openMailLink(magic, activate, { account }), /出口/);
+  assert.equal(calls.filter(call => call.method === "Target.createBrowserContext").length, 1);
+});
+
+test("standalone mail tabs share only their persistent account and route, with language set before navigation", async t => {
+  const { browser, calls, jars, loaded, activate } = mailBrowserFixture(t);
+  const a = "a".repeat(24), b = "b".repeat(24);
+  const open = async (account, route, url) => {
+    const result = await browser.openMailLink(url, activate, { account, route, language: "ms-MY" });
+    assert.equal(result.incognito, false);
+    const entry = browser.targets.get(result.id);
+    assert.equal(browser.accountProfiles.get((route || "shared") + ":" + account), entry.profile);
+    assert.equal(jars.get(entry.profile.browserContextId)[0].value, account);
+    const commands = calls.filter(c => c.sessionId === result.id);
+    assert.deepEqual(commands.map(c => c.method), ["Network.enable", "Network.setExtraHTTPHeaders", "Page.navigate"]);
+    assert.equal(commands[1].params.headers["Accept-Language"], "ms-MY");
+    assert.equal(commands[2].params.url, url);
+    return { result, profile: entry.profile };
+  };
+  const magic = "https://claude.ai/magic-link#standalone-fixture";
+  const official = await open(a, a, magic);
+  assert.equal(official.result.login, true);
+  assert.equal(browser.tab({ targetId: official.result.id, url: magic }).url, "https://claude.ai");
+  const external = await open(a, a, "http://example.test:8080/mail");
+  assert.equal(external.result.login, false);
+  assert.equal(external.profile, official.profile);
+  assert.match(external.profile.proxy.options.proxyServer, /^socks5:\/\/127\.0\.0\.1:/);
+  const other = await open(b, b, "https://example.test/");
+  assert.notEqual(other.profile.browserContextId, official.profile.browserContextId);
+  assert.notEqual(other.profile.proxy.options.proxyServer, official.profile.proxy.options.proxyServer);
+  const shared = await open(a, "", "http://example.test:8081/");
+  assert.notEqual(shared.profile, official.profile);
+  assert.equal(shared.profile.proxy, undefined);
+  assert.deepEqual(loaded, [a, b, a]);
+});
+
+test("invalid mail routing inputs never reach Chromium", async () => {
+  const browser = new LoginBrowser(() => assert.fail("unexpected browser command"));
+  const account = "a".repeat(24);
+  for (const options of [{}, { account: "invalid" }, { account, route: "invalid" }, { account, language: "en\r\n" }]) {
+    await assert.rejects(browser.openMailLink("https://example.test/", () => {}, options));
+  }
+  for (const url of ["file:///tmp/mail", "http://name:password@example.test/", "http://claude.ai/login", "https://claude.ai:8443/magic-link"]) {
+    await assert.rejects(browser.openMailLink(url, () => {}, { account }));
   }
 });

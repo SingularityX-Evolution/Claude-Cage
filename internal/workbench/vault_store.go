@@ -173,6 +173,9 @@ func (a *localAccount) verifyVaultPassword(password string) error {
 	if time.Now().Before(a.nextAttempt) {
 		return errors.New("请稍后再试")
 	}
+	if a.record == nil {
+		return errors.New("此工作区没有可验证的本地账户密码")
+	}
 	key, err := openAccountKey(a.record, password)
 	defer clear(key)
 	if err != nil {

@@ -16,7 +16,7 @@ test("employee sign-in pins initial HTTP and desktop WebSocket requests to the l
     disconnect() {}
   }
   Object.assign(globalThis, {
-    window, document: window.document, location: new URL("http://localhost/"), TestRFB,
+    window, Event: window.Event, document: window.document, location: new URL("http://localhost/"), TestRFB,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
   window.location = globalThis.location;
@@ -49,6 +49,8 @@ test("employee sign-in pins initial HTTP and desktop WebSocket requests to the l
     }
     requests.push([path, headers["X-Cage-Connection"]]);
     switch (path) {
+      case "/api/account": return Response.json({ sso_managed: true, exists: true, unlocked: true, username: "Operator", email: "operator@example.test" });
+      case "/api/sso/logout": return Response.json({});
       case "/api/mail": return Response.json({ accounts: [] });
       case "/api/claude-accounts": return Response.json({ accounts: [{ id: "assigned", label: "Assigned", environment: { timezone: "Europe/Paris", language: "fr-FR", proxy_mode: "node", proxy_url: "hidden.invalid" } }] });
       case "/api/claude-account-browsers": return Response.json({ id: "assigned" });
@@ -76,6 +78,7 @@ test("employee sign-in pins initial HTTP and desktop WebSocket requests to the l
   assert.doesNotMatch(element.textContent, /hidden\.invalid/);
   const openBrowser = [...element.querySelectorAll("button")].find(b => b.textContent === "打开账号浏览器");
   await act(() => openBrowser.click());
+  assert.ok(element.querySelector(".sso-employee"));
   assert.deepEqual(sockets, ["ws://localhost/api/desktop-instances/assigned/vnc?connection=local"]);
   assert.ok(requests.every(([, connection]) => connection === "local"));
 
@@ -83,6 +86,29 @@ test("employee sign-in pins initial HTTP and desktop WebSocket requests to the l
   await act(() => window.dispatchEvent(new window.Event("cage-sso-required")));
   assert.match(element.textContent, /Casdoor/);
   assert.deepEqual(getClientContext(), { mode: "none", connection_id: "" });
+
+  // A cold SSO workload has no desktop-native device session. Its managed
+  // account view should enter the workbench directly with the signed-in identity in the regular account menu.
+  const { AccountProvider, AccountGate, AccountMenu } = await vite.ssrLoadModule("/src/account.jsx");
+  status = { enabled: true, authenticated: true, employee: { is_admin: true, email: "operator@example.test", expires_at: Date.now() / 1000 + 100 } };
+  await act(() => root.render(React.createElement(SSOGate, { key: "operator-login" },
+    React.createElement(AccountProvider, null, React.createElement(AccountGate, null,
+      React.createElement("section", null, "unlocked workspace", React.createElement(AccountMenu, { onSettings() {} })))))));
+  assert.match(element.textContent, /unlocked workspace/);
+  assert.equal(element.querySelector(".sso-employee"), null);
+  const trigger = element.querySelector(".account-menu-root .account-trigger");
+  assert.ok(trigger);
+  assert.match(trigger.textContent, /Operator.*operator@example\.test/);
+  await act(() => trigger.click());
+  const items = [...element.querySelectorAll(".account-menu [role=menuitem]")];
+  assert.deepEqual(items.map(b => b.textContent.trim()), ["设置", "退出登录"]);
+  assert.doesNotMatch(element.textContent, /账户密码|锁定 Cage|创建本地账户|退出本地账户/);
+  let redirected;
+  window.location.assign = path => { redirected = path; };
+  const beforeLogout = requests.length;
+  await act(() => items[1].click());
+  assert.deepEqual(requests.slice(beforeLogout).map(([path]) => path), ["/api/sso/logout"]);
+  assert.equal(redirected, "/");
 });
 
 

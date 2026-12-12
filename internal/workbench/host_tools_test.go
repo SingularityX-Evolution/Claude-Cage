@@ -79,6 +79,10 @@ func TestHostToolsConfigInputWritesTheEntry(t *testing.T) {
 // The relay is what the desktop app starts: messages written to its stdin
 // must reach the tools and the answers must come back on its stdout.
 func TestHostToolsRelayCarriesAToolCall(t *testing.T) {
+	t.Setenv("http_proxy", "http://127.0.0.1:1")
+	t.Setenv("no_proxy", "")
+	t.Setenv("NO_PROXY", "")
+
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 is unavailable")
@@ -269,7 +273,7 @@ func TestMarketViewKeepsListingAttribution(t *testing.T) {
 	s.getHostMarket(recorder, httptest.NewRequest(http.MethodGet, "/api/host-tools/market", nil))
 	var view struct {
 		Entries []struct {
-			Author *hostbridge.MarketAuthor             `json:"author"`
+			Author *hostbridge.MarketAuthor            `json:"author"`
 			I18n   map[string]hostbridge.LocalizedText `json:"i18n"`
 		} `json:"entries"`
 	}
