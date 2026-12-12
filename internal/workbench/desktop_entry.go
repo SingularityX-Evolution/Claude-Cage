@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -35,6 +37,9 @@ func DesktopHelperConfig(fullConfig, connection string) string {
 }
 
 func DesktopEntry(fullConfig string, opts DesktopOptions) (DesktopResult, error) {
+	if ssoCfg, err := loadSSOConfig(os.LookupEnv); err == nil && ssoCfg.enabled {
+		return desktopSSOEntry(fullConfig)
+	}
 	// Explicit legacy recovery opens its own already-authenticated UI so the
 	// user can save active work before switching backend versions.
 	if opts.UseExisting {
@@ -112,6 +117,73 @@ func DesktopEntry(fullConfig string, opts DesktopOptions) (DesktopResult, error)
 	}
 	result.URL = launch.URL
 	return result, nil
+}
+
+// desktopSSOEntry connects the native desktop window directly to the
+// SSO-enabled workload origin (matching the OIDC provider's registered
+// redirect_uri port, e.g. http://localhost:17779/), starting `cage serve`
+// detached if the profile controller is not already running.
+func desktopSSOEntry(fullConfig string) (DesktopResult, error) {
+	profile := filepath.Dir(fullConfig)
+	probe := func() (DesktopResult, bool) {
+		c, err := openController(profile)
+		if err != nil {
+			return DesktopResult{}, false
+		}
+		defer c.close()
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, c.origin+"/api/sso/status", nil)
+		if err != nil {
+			return DesktopResult{}, false
+		}
+		resp, err := c.client.Do(req)
+		if err != nil {
+			return DesktopResult{}, false
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return DesktopResult{}, false
+		}
+		var status struct {
+			Enabled bool `json:"enabled"`
+		}
+		if json.NewDecoder(resp.Body).Decode(&status) != nil || !status.Enabled {
+			return DesktopResult{}, false
+		}
+		return DesktopResult{
+			Status:     "ready",
+			URL:        c.origin + "/",
+			SSO:        true,
+			Controller: c.record.Controller,
+		}, true
+	}
+	if res, ok := probe(); ok {
+		return res, nil
+	}
+	if err := host.EnsurePrivateDir(profile); err != nil {
+		return DesktopResult{}, err
+	}
+	if controllerLockFree(profile) {
+		exe, err := os.Executable()
+		if err != nil {
+			return DesktopResult{}, err
+		}
+		if err := startDetached(windowHidden, func() *exec.Cmd {
+			cmd := exec.Command(exe, "serve")
+			cmd.Dir = profile
+			cmd.Env = append(os.Environ(), cage.ConfigEnv+"="+fullConfig)
+			return cmd
+		}); err != nil {
+			return DesktopResult{}, err
+		}
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if res, ok := probe(); ok {
+			return res, nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return DesktopResult{}, errors.New("SSO 工作台服务未能启动，请检查配置目录或重试连接")
 }
 
 func (s *Server) registerDesktopOwner(w http.ResponseWriter, r *http.Request) {

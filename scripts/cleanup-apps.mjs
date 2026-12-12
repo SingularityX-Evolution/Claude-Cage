@@ -6,8 +6,8 @@ import { lstat, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { isMainModule } from "./is-main-module.mjs";
 
-const bundleID = "io.github.lee-xeo.claude-cage";
-function isCage(bundle) {
+const defaultBundleID = "io.github.lee-xeo.claude-cage";
+function isCage(bundle, targetBundleID = defaultBundleID) {
   try {
     return (
       execFileSync(
@@ -18,7 +18,7 @@ function isCage(bundle) {
           path.join(bundle, "Contents/Info.plist"),
         ],
         { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-      ).trim() === bundleID
+      ).trim() === targetBundleID
     );
   } catch {
     return false;
@@ -46,12 +46,12 @@ function intact(bundle) {
   } catch { return false; }
 }
 
-export async function cleanupApps({ keep, roots, onInUse = () => {}, onModified = () => {}, onUnreadable = () => {} }) {
+export async function cleanupApps({ keep, roots, bundleID = defaultBundleID, onInUse = () => {}, onModified = () => {}, onUnreadable = () => {} }) {
   if (!keep.length)
     throw new Error("At least one verified Cage.app must be kept.");
   const retained = new Set();
   for (const bundle of keep) {
-    if (!isCage(bundle) || !intact(bundle)) throw new Error(`Invalid replacement App: ${bundle}`);
+    if (!isCage(bundle, bundleID) || !intact(bundle)) throw new Error(`Invalid replacement App: ${bundle}`);
     retained.add(await realpath(bundle));
   }
   const removed = [];
@@ -71,7 +71,7 @@ export async function cleanupApps({ keep, roots, onInUse = () => {}, onModified 
     if (retained.has(canonical) || visited.has(canonical)) return;
     visited.add(canonical);
     if (directory.endsWith(".app")) {
-      if (isCage(directory)) {
+      if (isCage(directory, bundleID)) {
         if (!intact(directory)) {
           onModified(directory);
           return;
@@ -104,18 +104,20 @@ export async function cleanupApps({ keep, roots, onInUse = () => {}, onModified 
 if (isMainModule(import.meta.url)) {
   const keep = [],
     roots = [];
+  let bundleID = defaultBundleID;
   for (let i = 2; i < process.argv.length; i += 2) {
     const flag = process.argv[i],
       value = process.argv[i + 1];
-    if (!value || !["--keep", "--root"].includes(flag))
+    if (!value || !["--keep", "--root", "--bundle-id"].includes(flag))
       throw new Error(
-        "Usage: cleanup-apps.mjs --keep <verified-app> [--keep <app>] --root <directory> ...",
+        "Usage: cleanup-apps.mjs --keep <verified-app> [--keep <app>] [--bundle-id <id>] --root <directory> ...",
       );
-    (flag === "--keep" ? keep : roots).push(value);
+    if (flag === "--bundle-id") bundleID = value;
+    else (flag === "--keep" ? keep : roots).push(value);
   }
   if (!roots.length) throw new Error("At least one cleanup root is required.");
   for (const bundle of await cleanupApps({
-    keep, roots,
+    keep, roots, bundleID,
     onInUse: (bundle) => console.error(`Old Cage App is still running; quit it and rerun cleanup: ${bundle}`),
     onModified: (bundle) => console.error(`旧应用包含修改内容或无法验证完整性，文件已保留：${bundle}`),
     onUnreadable: (directory) => console.error(`Skipped unreadable directory: ${directory}`),

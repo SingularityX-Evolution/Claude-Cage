@@ -136,13 +136,24 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         }
         return withExtendedLifetime(auth) { dispatchMain() }
     }
+    private var appDisplayName: String {
+        if let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String, !name.isEmpty { return name }
+        if let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String, !name.isEmpty { return name }
+        return "Cage"
+    }
+    private func mainWindowTitle(needsUpdate: Bool) -> String {
+        if appDisplayName == "Cage" {
+            return needsUpdate ? CageLanguage.text("Cage（更新待完成）") : "Cage"
+        }
+        return needsUpdate ? "\(appDisplayName)（更新待完成）" : appDisplayName
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         let appearance = UserDefaults.standard.dictionary(forKey: "cage.windowAppearance") ?? [:]
         let mode = appearance["mode"] as? String ?? "system"
         NSApp.appearance = mode == "system" ? nil : NSAppearance(named: mode == "dark" ? .darkAqua : .aqua)
         makeMenus()
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 850), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Cage"
+        window.title = appDisplayName
         window.titlebarAppearsTransparent = false
         window.backgroundColor = .windowBackgroundColor
         window.minSize = NSSize(width: 820, height: 580)
@@ -202,9 +213,10 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         let main = NSMenu()
         let appItem = NSMenuItem()
         main.addItem(appItem)
-        let appMenu = NSMenu(title: "Cage")
+        let appMenu = NSMenu(title: appDisplayName)
         appItem.submenu = appMenu
-        appMenu.addItem(withTitle: CageLanguage.text("关于 Cage"), action: #selector(about), keyEquivalent: "")
+        let aboutTitle = appDisplayName == "Cage" ? CageLanguage.text("关于 Cage") : "关于 \(appDisplayName)"
+        appMenu.addItem(withTitle: aboutTitle, action: #selector(about), keyEquivalent: "")
         appMenu.addItem(withTitle: CageLanguage.text("检查应用更新…"), action: #selector(checkApplicationUpdate), keyEquivalent: "")
         completeUpdateMenu = appMenu.addItem(withTitle: CageLanguage.text("完成待安装更新…"), action: #selector(completePendingUpdate), keyEquivalent: "")
         completeUpdateMenu.isHidden = !controllerNeedsUpdate
@@ -214,10 +226,12 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             appMenu.addItem(withTitle: CageLanguage.text("安装终端命令…"), action: #selector(installTerminalCommand), keyEquivalent: "")
         }
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: CageLanguage.text("隐藏 Cage"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideTitle = appDisplayName == "Cage" ? CageLanguage.text("隐藏 Cage") : "隐藏 \(appDisplayName)"
+        appMenu.addItem(withTitle: hideTitle, action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(withTitle: CageLanguage.text("显示全部"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: CageLanguage.text("退出 Cage…"), action: #selector(requestQuit), keyEquivalent: "q")
+        let quitTitle = appDisplayName == "Cage" ? CageLanguage.text("退出 Cage…") : "退出 \(appDisplayName)…"
+        appMenu.addItem(withTitle: quitTitle, action: #selector(requestQuit), keyEquivalent: "q")
         let file = NSMenu(title: CageLanguage.text("文件"))
         file.addItem(withTitle: CageLanguage.text("打开项目…"), action: #selector(openProject), keyEquivalent: "o")
         file.addItem(.separator())
@@ -265,7 +279,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
     @objc private func about() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CageVersion") as? String ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? CageLanguage.text("开发版本")
         let status = controllerNeedsUpdate ? "\n" + CageLanguage.text("当前连接旧后台；更新尚未完成。") : ""
-        NSApp.orderFrontStandardAboutPanel(options: [.applicationName:"Cage", .applicationVersion:version, .credits:NSAttributedString(string:CageLanguage.text("本机隔离编码工作区") + "\n" + CageLanguage.text("基于 agent-vm、Lima、Chromium、noVNC 与 xterm.js") + status)])
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName:appDisplayName, .applicationVersion:version, .credits:NSAttributedString(string:CageLanguage.text("本机隔离编码工作区") + "\n" + CageLanguage.text("基于 agent-vm、Lima、Chromium、noVNC 与 xterm.js") + status)])
     }
     @objc private func settings() { action("settings") }
     @objc private func installTerminalCommand() {
@@ -374,7 +388,8 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
                     DispatchQueue.main.async { completion(.success(DesktopEntry(status:status, url:nil, message:message))) }
                     return
                 }
-                guard let raw = result?["url"] as? String, let url = URL(string: raw), url.scheme == "http", url.host == "localhost", url.port != nil, url.fragment?.isEmpty == false else { throw NSError(domain:"Cage", code:1, userInfo:[NSLocalizedDescriptionKey:message]) }
+                let ssoEntry = (result?["sso"] as? Bool) == true
+                guard let raw = result?["url"] as? String, let url = URL(string: raw), url.scheme == "http", url.host == "localhost", url.port != nil, (ssoEntry || url.fragment?.isEmpty == false) else { throw NSError(domain:"Cage", code:1, userInfo:[NSLocalizedDescriptionKey:message]) }
                 DispatchQueue.main.async { completion(.success(DesktopEntry(status:status, url:url, message:""))) }
             } catch { DispatchQueue.main.async { completion(.failure(error)) } }
         }
@@ -391,8 +406,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             case .success(let entry):
                 self.controllerNeedsUpdate = entry.status != "ready"
                 self.completeUpdateMenu.isHidden = !self.controllerNeedsUpdate
-                let appTitle = "Cage"
-                self.window.title = self.controllerNeedsUpdate ? CageLanguage.text("Cage（更新待完成）") : appTitle
+                self.window.title = self.mainWindowTitle(needsUpdate: self.controllerNeedsUpdate)
                 if let url = entry.url { self.expectedPort = url.port!; self.webView.load(URLRequest(url: url)) }
                 else { self.showError(entry.message); self.completeUpdateButton.isHidden = false; self.existingEnvironmentButton.isHidden = false }
             case .failure(let error):
@@ -563,8 +577,24 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         bootstrap(options: controllerNeedsUpdate ? ["--existing"] : [])
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard webView === self.webView, let url = navigationAction.request.url, url.scheme == "http", url.host == "localhost", url.port == expectedPort else { decisionHandler(.cancel); return }
-        decisionHandler(.allow)
+        guard webView === self.webView, let url = navigationAction.request.url else { decisionHandler(.cancel); return }
+        if url.scheme == "http", url.host == "localhost", url.port == expectedPort {
+            decisionHandler(.allow); return
+        }
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame == true
+        if isMainFrame, url.scheme == "https", url.user == nil, CageProfile.isAllowedSSOHost(url.host) {
+            decisionHandler(.allow); return
+        }
+        if !isMainFrame {
+            if url.absoluteString == "about:blank" {
+                decisionHandler(.allow); return
+            }
+            if let mainURL = webView.url, mainURL.scheme == "https", CageProfile.isAllowedSSOHost(mainURL.host),
+               url.scheme == "https", url.user == nil, CageProfile.isAllowedSSOHost(url.host) {
+                decisionHandler(.allow); return
+            }
+        }
+        decisionHandler(.cancel)
     }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
         let origin = message.frameInfo.securityOrigin
@@ -624,7 +654,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             retry.title = CageLanguage.text("重试连接")
             existingEnvironmentButton.title = CageLanguage.text("打开现有环境保存文件")
             completeUpdateButton.title = CageLanguage.text("保存后停止环境并完成更新")
-            window.title = controllerNeedsUpdate ? CageLanguage.text("Cage（更新待完成）") : "Cage"
+            window.title = mainWindowTitle(needsUpdate: controllerNeedsUpdate)
             replyHandler(true, nil)
         case "appearance":
             guard let mode = body["mode"] as? String, ["system", "light", "dark"].contains(mode), let background = body["background"] as? String, background.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil else { replyHandler(nil,"外观参数无效"); return }

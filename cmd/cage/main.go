@@ -207,6 +207,7 @@ func run() int {
 	if err != nil {
 		return fail(err)
 	}
+	loadProfileEnv(filepath.Dir(path))
 	if args[0] == "update" {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()

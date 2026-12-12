@@ -3,8 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ "$(uname -s)" != Darwin ]]; then echo 'Cage.app must be built on macOS.' >&2; exit 1; fi
 case "${1:-}" in ''|--install|--intel-macos-test) ;; *) echo 'Usage: scripts/build-app.sh [--install|--intel-macos-test]' >&2; exit 2 ;; esac
-bundle_id=io.github.lee-xeo.claude-cage
-app_name=Cage
+bundle_id="${CAGE_BUNDLE_ID:-io.github.lee-xeo.claude-cage}"
+app_name="${CAGE_APP_NAME:-Cage}"
+default_profile="${CAGE_DEFAULT_PROFILE:-}"
+if [[ ! "$bundle_id" =~ ^[A-Za-z0-9.-]+$ ]]; then echo 'Invalid CAGE_BUNDLE_ID.' >&2; exit 2; fi
+if [[ -z "$app_name" || "$app_name" == */* || "$app_name" =~ [\<\>\&\"\'\`] ]]; then echo 'Invalid CAGE_APP_NAME.' >&2; exit 2; fi
+if [[ -n "$default_profile" && "$default_profile" =~ [\<\>\&\"\'\`] ]]; then echo 'Invalid CAGE_DEFAULT_PROFILE.' >&2; exit 2; fi
 if [[ "${1:-}" == --intel-macos-test ]]; then
   [[ $(uname -m) == x86_64 ]] || { echo 'Intel test packages require an Intel Mac.' >&2; exit 2; }
   bundle_id+=.intel-macos-test
@@ -115,6 +119,10 @@ node scripts/collect-app-licenses.mjs "$bundle/Contents/Resources/licenses"
 xcrun swiftc ${swift_flags[@]+"${swift_flags[@]}"} desktop/Icon.swift -o "$build_stage/cage-icon"
 "$build_stage/cage-icon" logo.png _output/Cage.iconset
 iconutil -c icns _output/Cage.iconset -o "$bundle/Contents/Resources/Cage.icns"
+profile_plist_entry=""
+if [[ -n "$default_profile" ]]; then
+  profile_plist_entry="<key>CageProfileDirectory</key><string>$default_profile</string>"
+fi
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -125,6 +133,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <key>CFBundleVersion</key><string>$build_version</string>
 <key>CFBundleShortVersionString</key><string>$short_version</string>
 <key>CageVersion</key><string>$version</string>
+$profile_plist_entry
 <key>CFBundleExecutable</key><string>Cage</string>
 <key>CFBundleIconFile</key><string>Cage</string>
 <key>CFBundlePackageType</key><string>APPL</string>
@@ -179,12 +188,14 @@ fi
 if [[ -d "$publish_stage/previous.app" ]]; then rm -rf "$publish_stage/previous.app"; fi
 if [[ "${1:-}" == --install ]]; then
   printf 'Installed: %s\n' "$app_destination"
-  node scripts/cleanup-apps.mjs --keep "$app_destination" \
-    --root "$build_output" --root "$PWD/_output" --root "$HOME/Applications" \
-    --root /Applications --root "$HOME/.claude-cage-validation"
+  cleanup_roots=(--root "$build_output" --root "$PWD/_output" --root "$HOME/Applications")
+  if [[ "$bundle_id" == io.github.lee-xeo.claude-cage ]]; then
+    cleanup_roots+=(--root /Applications --root "$HOME/.claude-cage-validation")
+  fi
+  node scripts/cleanup-apps.mjs --keep "$app_destination" --bundle-id "$bundle_id" "${cleanup_roots[@]}"
 else
   printf 'Built: %s\n' "$app_destination"
   if [[ -z "${CAGE_BUILD_OUTPUT:-}" && "${1:-}" != --intel-macos-test ]]; then
-    node scripts/cleanup-apps.mjs --keep "$app_destination" --root "$PWD/_output"
+    node scripts/cleanup-apps.mjs --keep "$app_destination" --bundle-id "$bundle_id" --root "$PWD/_output"
   fi
 fi
