@@ -97,6 +97,22 @@ test("browser visibility continues when Openbox maximizes the intermediate windo
   assert.equal(f.windows.get(1).windowState, "fullscreen");
 });
 
+test("Chromium can require unmaximizing before entering fullscreen", async () => {
+  const f = fixture();
+  f.windows.get(1).windowState = "maximized";
+  const cdp = f.visibility.cdp;
+  f.visibility.cdp = async (method, input) => {
+    if (method === "Browser.setWindowBounds" && input.bounds.windowState === "fullscreen" &&
+        f.windows.get(input.windowId).windowState === "maximized") {
+      throw new Error("Restore the window to normal state first");
+    }
+    return cdp(method, input);
+  };
+  await f.visibility.activate("one");
+  assert.deepEqual(f.calls.filter(call => call.bounds).map(call => call.bounds.windowState), ["normal", "fullscreen"]);
+  assert.equal(f.windows.get(1).windowState, "fullscreen");
+});
+
 test("window opened maximized while hidden restores to fullscreen instead of showing browser chrome", async () => {
   const f = fixture("maximized");
   // Simulate closing the last tab, hiding the browser view, then opening a new

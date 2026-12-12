@@ -23,7 +23,7 @@ export class PrivateBrowser {
         downloadPath: this.downloadPath, eventsEnabled: true,
       }, undefined, 12000);
       const { targetId } = await this.cdp("Target.createTarget", {
-        browserContextId: this.context, url, newWindow: true,
+        browserContextId: this.context, url, newWindow: true, windowState: "fullscreen",
       }, undefined, 12000);
       await activate(this.tab({ targetId, browserContextId: this.context, type: "page", url }));
       return { id: targetId, incognito: true };

@@ -68,12 +68,13 @@ function canonicalLoginLanguage(value) {
 // A login controls only its own targets. Even in a regular profile, redirects
 // and popup URLs must never expose codes or state to the controller.
 export class LoginBrowser {
-  constructor(cdp, cookies, { commandTimeout = 12000, navigateTimeout = 30000, navigateWait = 3000 } = {}) {
+  constructor(cdp, cookies, { commandTimeout = 12000, navigateTimeout = 30000, navigateWait = 3000, syncVisibility } = {}) {
     this.cookies = cookies;
     this.cdp = cdp;
     this.commandTimeout = commandTimeout;
     this.navigateTimeout = navigateTimeout;
     this.navigateWait = navigateWait;
+    this.syncVisibility = syncVisibility;
     this.logins = new Map();
     this.contexts = new Map();
     this.targets = new Map();
@@ -144,7 +145,7 @@ export class LoginBrowser {
       }
       const context = profile ? { browserContextId: profile.browserContextId } : {};
       stage = "create-target";
-      const { targetId } = await this.cdp("Target.createTarget", { ...context, url: "about:blank", newWindow: true }, undefined, this.commandTimeout);
+      const { targetId } = await this.cdp("Target.createTarget", { ...context, url: "about:blank", newWindow: true, windowState: "fullscreen" }, undefined, this.commandTimeout);
       // Keep the original request only in this live browser session. The host
       // receives a button state and never receives the OAuth query string.
       if (!external && official.has(url.hostname) && /^\/(?:cai\/)?oauth\/authorize\/?$/.test(url.pathname) && url.search) {
@@ -209,7 +210,7 @@ export class LoginBrowser {
     let id = entry.authorization?.targetId;
     if (!entry.targets.has(id) || !live.has(id)) id = [...entry.targets].find(target => live.has(target));
     if (!id) {
-      const created = await this.cdp("Target.createTarget", { url: "about:blank", browserContextId, newWindow: true }, undefined, this.commandTimeout);
+      const created = await this.cdp("Target.createTarget", { url: "about:blank", browserContextId, newWindow: true, windowState: "fullscreen" }, undefined, this.commandTimeout);
       id = created.targetId;
       entry.targets.add(id);
       this.targets.set(id, entry);
@@ -227,7 +228,12 @@ export class LoginBrowser {
     // can exceed a short command timeout. Once the prepared tab is active and
     // navigation has been dispatched, wait briefly for immediate CDP errors
     // without destroying the tab if the remote server is still responding.
-    const navigation = Promise.resolve(this.cdp("Page.navigate", { url }, sessionId, this.navigateTimeout));
+    const navigation = Promise.resolve(this.cdp("Page.navigate", { url }, sessionId, this.navigateTimeout)).then(async result => {
+      // The window manager can finish mapping a new context after activation.
+      // Reconcile the current selection even if navigation outlives our wait.
+      if (!result?.errorText) await this.syncVisibility?.();
+      return result;
+    });
     let deferred = false;
     let waitTimer, result;
     try {

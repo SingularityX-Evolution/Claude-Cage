@@ -13,6 +13,7 @@ test("login redirects and popups stay private, closing one login leaves the othe
     if (method === "Target.createBrowserContext") return { browserContextId: String(++contexts) };
     if (method === "Target.createTarget") {
       assert.equal(params.url, "about:blank", "login must be prepared before navigation");
+      assert.equal(params.windowState, "fullscreen", "Chromium must create a fullscreen browser window");
       return { targetId: "tab-" + params.browserContextId };
     }
     if (method === "Page.navigate") assert.equal(sessionId, "prepared-page");
@@ -133,6 +134,26 @@ test("slow Page.navigate hands off the live login tab instead of disposing it (#
 
   await browser.finish("c".repeat(24));
   assert.deepEqual(disposed, ["ctx-1"]);
+});
+
+test("login visibility is reconciled after a deferred navigation commits", async t => {
+  const navigation = Promise.withResolvers();
+  const synced = Promise.withResolvers();
+  const steps = [];
+  const browser = new LoginBrowser(async method => {
+    if (method === "Target.createBrowserContext") return { browserContextId: "context" };
+    if (method === "Target.createTarget") return { targetId: "target" };
+    if (method === "Page.navigate") return navigation.promise;
+  }, undefined, { navigateWait: 1, syncVisibility: () => { steps.push("sync"); synced.resolve(); } });
+  // The production navigation timer is unref'd. Model the live CDP connection.
+  const connection = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(connection));
+  t.after(() => browser.shutdown());
+  await browser.open("a".repeat(24), "https://claude.ai/login", async () => { steps.push("activate"); return "session"; });
+  assert.deepEqual(steps, ["activate"]);
+  navigation.resolve({});
+  await synced.promise;
+  assert.deepEqual(steps, ["activate", "sync"]);
 });
 
 test("login open failures log stage and redaction-safe CDP method and still clean up (#791)", async () => {
@@ -296,6 +317,7 @@ function mailBrowserFixture(t) {
         return { browserContextId: id };
       }
       case "Target.createTarget": {
+        if (params.newWindow) assert.equal(params.windowState, "fullscreen");
         const tab = { targetId: "tab-" + ++sequence, type: "page", browserContextId: params.browserContextId };
         targets.set(tab.targetId, tab);
         return tab;
