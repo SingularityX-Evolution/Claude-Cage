@@ -115,6 +115,38 @@ type mailEventPage struct {
 	HasMore   bool        `json:"has_more"`
 }
 
+type mailBindingResolution struct {
+	Activated   bool   `json:"activated"`
+	SSOEmail    string `json:"sso_email"`
+	ClaudeEmail string `json:"claude_email"`
+	UpdatedAt   string `json:"updated_at"`
+	Reason      string `json:"reason"`
+}
+
+// mailBindingResolver resolves whether a single Feishu SSO email is bound and
+// activated on the mac-mini control plane.
+type mailBindingResolver interface {
+	ResolveBinding(ctx context.Context, ssoEmail string) (mailBindingResolution, error)
+}
+
+type mailWatchSSOEmailKey struct{}
+
+func withMailWatchSSOEmail(ctx context.Context, email string) context.Context {
+	clean := strings.ToLower(strings.TrimSpace(email))
+	if clean == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, mailWatchSSOEmailKey{}, clean)
+}
+
+func mailWatchSSOEmail(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(mailWatchSSOEmailKey{}).(string)
+	return strings.ToLower(strings.TrimSpace(v))
+}
+
 // mailStreamService is the continuous backfill and cursor-based incremental
 // sync surface exposed by Local Mail Watch for managed recipients.
 type mailStreamService interface {
@@ -207,6 +239,38 @@ func (c *mailWatchClient) Original(ctx context.Context, id string) (mailOriginal
 	return c.fetchOriginal(ctx, "/v1/tasks/"+url.PathEscape(id)+"/original")
 }
 
+// ResolveBinding queries mac-mini LocalMailWatch for one single SSO email's
+// active Claude mailbox binding. Never requests or caches a full roster.
+func (c *mailWatchClient) ResolveBinding(ctx context.Context, ssoEmail string) (mailBindingResolution, error) {
+	email := strings.ToLower(strings.TrimSpace(ssoEmail))
+	if !validMailbox(email) {
+		return mailBindingResolution{}, errMailWatchRejected
+	}
+	ctx = withMailWatchSSOEmail(ctx, email)
+	q := url.Values{"sso_email": {email}}
+	body, status, err := c.requestWithTimeout(ctx, http.MethodGet, "/v1/bindings/resolve?"+q.Encode(), nil, 8*time.Second)
+	if err != nil {
+		return mailBindingResolution{}, err
+	}
+	if status != http.StatusOK {
+		return mailBindingResolution{}, statusError(status)
+	}
+	var res mailBindingResolution
+	if len(body) == 0 || json.Unmarshal(body, &res) != nil {
+		return mailBindingResolution{}, errors.New("Local Mail Watch 返回了无效的激活绑定响应")
+	}
+	res.SSOEmail = strings.ToLower(strings.TrimSpace(res.SSOEmail))
+	res.ClaudeEmail = strings.ToLower(strings.TrimSpace(res.ClaudeEmail))
+	if res.SSOEmail != "" && res.SSOEmail != email {
+		return mailBindingResolution{}, errors.New("Local Mail Watch 返回的 SSO 身份与请求不一致")
+	}
+	if !res.Activated || !validMailbox(res.ClaudeEmail) {
+		res.Activated = false
+		res.ClaudeEmail = ""
+	}
+	return res, nil
+}
+
 // MailboxEvents queries the managed mailbox event stream after afterSeq.
 func (c *mailWatchClient) MailboxEvents(ctx context.Context, recipient string, afterSeq int64, limit int, wait time.Duration) (mailEventPage, error) {
 	recipient = strings.ToLower(strings.TrimSpace(recipient))
@@ -286,6 +350,9 @@ func (c *mailWatchClient) fetchOriginal(ctx context.Context, path string) (mailO
 	}
 	request.Header.Set("Authorization", "Bearer "+c.token)
 	request.Header.Set("Accept", "message/rfc822, application/octet-stream")
+	if ssoEmail := mailWatchSSOEmail(ctx); ssoEmail != "" {
+		request.Header.Set("X-Cage-SSO-Email", ssoEmail)
+	}
 	client := *c.http
 	client.Timeout = mailOriginalTimeout
 	response, err := client.Do(request)
@@ -363,6 +430,9 @@ func (c *mailWatchClient) requestWithTimeout(ctx context.Context, method, path s
 	}
 	request.Header.Set("Authorization", "Bearer "+c.token)
 	request.Header.Set("Accept", "application/json")
+	if ssoEmail := mailWatchSSOEmail(ctx); ssoEmail != "" {
+		request.Header.Set("X-Cage-SSO-Email", ssoEmail)
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

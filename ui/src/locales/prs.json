@@ -3806,5 +3806,13 @@
   "已复制分配邮箱，可直接按 Cmd+V 粘贴": "Assigned email copied; press Cmd+V to paste",
   "已将分配邮箱粘贴到当前输入框": "Assigned email pasted into the active field",
   "粘贴未完成，请先点击页面中的邮箱输入框后重试": "Paste did not complete; click the email input on the page and try again",
-  "复制未完成，请重试": "Copy did not complete; please try again"
+  "复制未完成，请重试": "Copy did not complete; please try again",
+  "账号激活状态": "Account activation status",
+  "Claude 账号暂未激活，请联系管理员": "Your Claude account is not activated yet. Please contact your administrator",
+  "你的企业飞书账号已登录成功，但尚未配置可用的已激活 Claude 邮箱，请联系管理员在后台为你绑定后点击刷新即可使用。": "You are signed in with your company Feishu account, but no activated Claude email has been assigned yet. Please ask your administrator to bind one and click refresh.",
+  "暂时无法连接账号激活校验服务": "Unable to reach the account activation service",
+  "暂时无法连接账号激活校验服务，请检查网络或稍后重试。": "Temporarily unable to reach the account activation service. Please check your network or try again later.",
+  "当前飞书邮箱": "Current Feishu email",
+  "复制飞书邮箱": "Copy Feishu email",
+  "重新检查激活状态": "Check activation again"
 }

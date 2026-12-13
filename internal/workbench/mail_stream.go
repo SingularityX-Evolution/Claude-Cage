@@ -52,11 +52,24 @@ type mailAccountStream struct {
 	syncMu sync.Mutex // serializes sync passes for this single account
 
 	mu         sync.RWMutex
+	ssoEmail   string
 	loaded     bool
 	lastSeq    int64
 	lastSyncAt int64
 	status     string
 	lastErr    string
+}
+
+func (s *mailAccountStream) setSSOEmail(email string) {
+	s.mu.Lock()
+	s.ssoEmail = strings.ToLower(strings.TrimSpace(email))
+	s.mu.Unlock()
+}
+
+func (s *mailAccountStream) getSSOEmail() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ssoEmail
 }
 
 func newMailAccountStream(profile, accountID, recipient string, service mailStreamService, messages *mailMessageStore) *mailAccountStream {
@@ -164,9 +177,11 @@ func (s *mailAccountStream) syncOnce(ctx context.Context, wait time.Duration) (h
 		return false, loadErr
 	}
 	afterSeq := s.lastSeq
+	ssoEmail := s.ssoEmail
 	s.mu.Unlock()
 
-	page, err := s.service.MailboxEvents(ctx, s.recipient, afterSeq, mailStreamBatchLimit, wait)
+	callCtx := withMailWatchSSOEmail(ctx, ssoEmail)
+	page, err := s.service.MailboxEvents(callCtx, s.recipient, afterSeq, mailStreamBatchLimit, wait)
 	if err != nil {
 		notice, permanent := classifyStreamSyncError(err)
 		s.mu.Lock()
@@ -186,7 +201,7 @@ func (s *mailAccountStream) syncOnce(ctx context.Context, wait time.Duration) (h
 			return false, ctx.Err()
 		}
 		if !s.hasLocalOriginal(ev.SHA256) {
-			origCtx, cancel := context.WithTimeout(ctx, mailSyncRequestTimeout)
+			origCtx, cancel := context.WithTimeout(callCtx, mailSyncRequestTimeout)
 			orig, fetchErr := s.service.MailboxOriginal(origCtx, s.recipient, ev.SHA256)
 			cancel()
 			if fetchErr == nil {

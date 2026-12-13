@@ -16,20 +16,24 @@ import (
 // sanitized message copies and sync statuses; it never sees the service
 // address, bearer token, raw headers or the identity file.
 type mailController struct {
-	realtime      bool
-	configured    bool
-	configErr     string
-	service       mailWatchService
-	streamService mailStreamService
-	streams       map[string]*mailAccountStream
-	active        func(string) bool
-	tasks         *mailTaskStore
-	identities    map[string]string
-	identityErr   string
-	testEntry     bool
-	testAccounts  map[string]bool
-	testErr       string
-	messages      *mailMessageStore
+	mu              sync.RWMutex
+	realtime        bool
+	configured      bool
+	configErr       string
+	service         mailWatchService
+	streamService   mailStreamService
+	bindingResolver mailBindingResolver
+	streams         map[string]*mailAccountStream
+	active          func(string) bool
+	runCtx          context.Context
+	running         bool
+	tasks           *mailTaskStore
+	identities      map[string]string
+	identityErr     string
+	testEntry       bool
+	testAccounts    map[string]bool
+	testErr         string
+	messages        *mailMessageStore
 }
 
 func (s *Server) newMailController() *mailController {
@@ -62,11 +66,14 @@ func (s *Server) newMailController() *mailController {
 			controller.realtime = true
 			controller.service = client
 			controller.streamService = client
+			controller.bindingResolver = client
 			controller.tasks = newMailTaskStore(profile, controller.service)
 		}
 	}
 	if mapping, err := s.mailIdentitySnapshot(); err != nil {
-		controller.identityErr = err.Error()
+		if controller.bindingResolver == nil {
+			controller.identityErr = err.Error()
+		}
 	} else {
 		controller.identities = mapping.Accounts
 		controller.testAccounts = mapping.TestAccounts
@@ -91,19 +98,98 @@ func (s *Server) newMailController() *mailController {
 	return controller
 }
 
+func (c *mailController) identityFor(accountID string) string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return strings.TrimSpace(c.identities[accountID])
+}
+
+func (c *mailController) findAccountIDForMailbox(mailbox string) string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	ids := make([]string, 0, len(c.identities))
+	for id, addr := range c.identities {
+		if sameMailbox(addr, mailbox) && !(c.realtime && c.testAccounts[id] && !c.testEntry) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	if len(ids) > 0 {
+		return ids[0]
+	}
+	return ""
+}
+
+func (c *mailController) bindDynamic(ctx context.Context, profile, accountID, recipient, ssoEmail string) {
+	if c == nil || !validClaudeID(accountID) || !validMailbox(recipient) {
+		return
+	}
+	normRecipient := strings.ToLower(strings.TrimSpace(recipient))
+	c.mu.Lock()
+	if c.identities == nil {
+		c.identities = map[string]string{}
+	}
+	c.identities[accountID] = normRecipient
+	if c.streams == nil {
+		c.streams = map[string]*mailAccountStream{}
+	}
+	var startStream *mailAccountStream
+	if c.configured && c.streamService != nil {
+		existing, ok := c.streams[accountID]
+		if ok && sameMailbox(existing.recipient, normRecipient) {
+			existing.setSSOEmail(ssoEmail)
+		} else {
+			stream := newMailAccountStream(profile, accountID, normRecipient, c.streamService, c.messages)
+			stream.setSSOEmail(ssoEmail)
+			c.streams[accountID] = stream
+			if c.running && c.runCtx != nil {
+				startStream = stream
+			}
+		}
+	}
+	runCtx := c.runCtx
+	active := c.active
+	c.mu.Unlock()
+	if startStream != nil && runCtx != nil {
+		go startStream.run(runCtx, func() bool {
+			return active == nil || active(accountID)
+		})
+	}
+}
+
 func (c *mailController) run(ctx context.Context) {
 	if c == nil {
 		return
 	}
-	if c.realtime && len(c.streams) > 0 {
+	c.mu.Lock()
+	c.running = true
+	c.runCtx = ctx
+	streams := make([]struct {
+		id     string
+		stream *mailAccountStream
+	}, 0, len(c.streams))
+	for id, stream := range c.streams {
+		streams = append(streams, struct {
+			id     string
+			stream *mailAccountStream
+		}{id: id, stream: stream})
+	}
+	active := c.active
+	c.mu.Unlock()
+	if c.realtime && len(streams) > 0 {
 		var wg sync.WaitGroup
-		for id, stream := range c.streams {
-			accountID := id
-			accountStream := stream
+		for _, item := range streams {
+			accountID := item.id
+			accountStream := item.stream
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				active := c.active
 				accountStream.run(ctx, func() bool {
 					return active == nil || active(accountID)
 				})
@@ -164,7 +250,7 @@ func (s *Server) assignedMailboxForContext(ctx context.Context, accountID string
 	if c.realtime && c.testAccounts[accountID] && !c.testEntry {
 		return ""
 	}
-	recipient := strings.TrimSpace(c.identities[accountID])
+	recipient := c.identityFor(accountID)
 	if recipient == "" {
 		return ""
 	}
@@ -175,10 +261,12 @@ func (s *Server) assignedMailboxForContext(ctx context.Context, accountID string
 		if !session.authorized(accountID) || !sameMailbox(session.mailbox(accountID), recipient) {
 			return ""
 		}
-		if sso := s.ssoService(); sso != nil && sso.identities != nil {
-			identity, ok := sso.identities.find(session.Subject, session.Email, true)
-			if !ok || (identity.Email != "" && !strings.EqualFold(identity.Email, session.Email)) {
-				return ""
+		if !s.remoteBindingActive() {
+			if sso := s.ssoService(); sso != nil && sso.identities != nil {
+				identity, ok := sso.identities.find(session.Subject, session.Email, true)
+				if !ok || (identity.Email != "" && !strings.EqualFold(identity.Email, session.Email)) {
+					return ""
+				}
 			}
 		}
 	}
@@ -252,7 +340,14 @@ func (s *Server) resolveBrowserTabAccount(ctx context.Context, tabID string, isL
 		return list.PendingLogin
 	}
 	var soleID string
-	for id := range c.identities {
+	controller := c
+	controller.mu.RLock()
+	ids := make([]string, 0, len(controller.identities))
+	for id := range controller.identities {
+		ids = append(ids, id)
+	}
+	controller.mu.RUnlock()
+	for _, id := range ids {
 		if s.assignedMailboxForContext(ctx, id) == "" {
 			continue
 		}
@@ -273,17 +368,19 @@ func (s *Server) scopedMailAccount(r *http.Request, id string) bool {
 	if !authenticated {
 		return true
 	}
-	recipient := c.identities[id]
+	recipient := c.identityFor(id)
 	if recipient == "" || session.Subject == "" || !session.EmailVerified || session.Email == "" {
 		return false
 	}
 	if !session.authorized(id) || !sameMailbox(session.mailbox(id), recipient) {
 		return false
 	}
-	if sso := s.ssoService(); sso != nil && sso.identities != nil {
-		identity, ok := sso.identities.find(session.Subject, session.Email, true)
-		if !ok || (identity.Email != "" && !strings.EqualFold(identity.Email, session.Email)) {
-			return false
+	if !s.remoteBindingActive() {
+		if sso := s.ssoService(); sso != nil && sso.identities != nil {
+			identity, ok := sso.identities.find(session.Subject, session.Email, true)
+			if !ok || (identity.Email != "" && !strings.EqualFold(identity.Email, session.Email)) {
+				return false
+			}
 		}
 	}
 	return true
@@ -325,11 +422,14 @@ func (s *Server) mailState(w http.ResponseWriter, r *http.Request) {
 			AccountID:   account.ID,
 			Label:       mailAccountLabel(account),
 			Number:      account.Number,
-			Mailbox:     controller.identities[account.ID],
+			Mailbox:     controller.identityFor(account.ID),
 			TestAccount: controller.testAccounts[account.ID],
 			Messages:    controller.messages.list(account.ID),
 		}
-		if stream, ok := controller.streams[account.ID]; ok {
+		controller.mu.RLock()
+		stream, ok := controller.streams[account.ID]
+		controller.mu.RUnlock()
+		if ok {
 			snap := stream.snapshot()
 			state.SyncStatus = snap.Status
 			state.SyncError = snap.Error

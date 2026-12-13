@@ -160,6 +160,24 @@ func (s *ssoStore) get(token string) (ssoSession, bool) {
 	return session, true
 }
 
+func (s *ssoStore) updateAccounts(token string, accounts map[string]string) {
+	if token == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.sessions[token]
+	if !ok {
+		return
+	}
+	cloned := make(map[string]string, len(accounts))
+	for k, v := range accounts {
+		cloned[k] = v
+	}
+	session.Accounts = cloned
+	s.sessions[token] = session
+}
+
 func (s *ssoStore) delete(token string) {
 	if token == "" {
 		return

@@ -3806,5 +3806,13 @@
   "已复制分配邮箱，可直接按 Cmd+V 粘贴": "Correo asignado copiado; puedes pegarlo con Cmd+V",
   "已将分配邮箱粘贴到当前输入框": "Correo asignado pegado en el campo actual",
   "粘贴未完成，请先点击页面中的邮箱输入框后重试": "No se pudo pegar; haz clic en el campo de correo de la página e inténtalo de nuevo",
-  "复制未完成，请重试": "No se pudo copiar; inténtalo de nuevo"
+  "复制未完成，请重试": "No se pudo copiar; inténtalo de nuevo",
+  "账号激活状态": "Estado de activación de la cuenta",
+  "Claude 账号暂未激活，请联系管理员": "Tu cuenta de Claude aún no está activada. Ponte en contacto con el administrador",
+  "你的企业飞书账号已登录成功，但尚未配置可用的已激活 Claude 邮箱，请联系管理员在后台为你绑定后点击刷新即可使用。": "Has iniciado sesión con tu cuenta corporativa de Feishu, pero aún no tienes un correo de Claude activado asignado. Pide al administrador que lo vincule y pulsa actualizar.",
+  "暂时无法连接账号激活校验服务": "No se puede conectar con el servicio de verificación de activación",
+  "暂时无法连接账号激活校验服务，请检查网络或稍后重试。": "No se puede conectar temporalmente con el servicio de verificación de activación. Comprueba tu red o inténtalo más tarde.",
+  "当前飞书邮箱": "Correo de Feishu actual",
+  "复制飞书邮箱": "Copiar correo de Feishu",
+  "重新检查激活状态": "Comprobar activación de nuevo"
 }

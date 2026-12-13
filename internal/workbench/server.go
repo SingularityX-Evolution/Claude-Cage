@@ -513,6 +513,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/sso/login", s.ssoLogin)
 	mux.HandleFunc("GET /api/sso/callback", s.ssoCallback)
 	mux.HandleFunc("POST /api/sso/logout", s.ssoLogout)
+	employeeRoute("POST /api/sso/refresh-binding", s.ssoRefreshBinding)
 	mux.HandleFunc("GET /api/token-usage", s.usage().get)
 	mux.HandleFunc("POST /api/token-usage", s.usage().mutate)
 	mux.HandleFunc("GET /api/vault", s.vaultList)
@@ -674,6 +675,18 @@ func (s *Server) handler() http.Handler {
 				w.Header().Set("X-Cage-SSO", "required")
 				http.Error(w, "请先使用飞书登录", http.StatusUnauthorized)
 				return
+			}
+			if s.remoteBindingActive() {
+				cookieVal := ""
+				if cookie, err := r.Cookie(s.ssoCookieName()); err == nil {
+					cookieVal = cookie.Value
+				}
+				var activation claudeActivationView
+				session, activation = s.syncSessionWithActivation(r.Context(), cookieVal, session, false)
+				if !activation.Activated && !isAllowedWhileUnactivated(r) {
+					writeClaudeNotActivated(w, activation)
+					return
+				}
 			}
 			_, pattern := mux.Handler(r)
 			if !session.IsAdmin && (r.URL.RawPath != "" || !employeeRoutes[pattern]) {
