@@ -362,7 +362,7 @@
   "全选": "Tout sélectionner",
   "全选当前筛选结果": "Sélectionner tous les résultats filtrés",
   "全选项目 {0} 的当前筛选结果": "Sélectionner tous les résultats filtrés du projet {0}",
-  "全部": "Tout",
+  "全部": "Tous",
   "全部会话": "Toutes les sessions",
   "全部入口": "Tous les points d'accès",
   "全部撤销": "Tout annuler",
@@ -3814,5 +3814,11 @@
   "暂时无法连接账号激活校验服务，请检查网络或稍后重试。": "Impossible de joindre temporairement le service de vérification d'activation. Vérifiez votre réseau ou réessayez plus tard.",
   "当前飞书邮箱": "E-mail Feishu actuel",
   "复制飞书邮箱": "Copier l'e-mail Feishu",
-  "重新检查激活状态": "Vérifier à nouveau l'activation"
+  "重新检查激活状态": "Vérifier à nouveau l'activation",
+  "Claude 登录信": "Connexion Claude",
+  "Claude 登录": "Connexion Claude",
+  "在内置浏览器打开登录链接": "Ouvrir le lien de connexion dans le navigateur intégré",
+  "暂无 Claude 登录验证邮件。点击「全部」可查看所有已同步邮件。": "Aucun e-mail de connexion Claude pour l'instant. Cliquez sur « Tous » pour voir tous les messages synchronisés.",
+  "请选择左侧的一封邮件查看正文与登录链接。": "Sélectionnez un message à gauche pour consulter son contenu et ses liens de connexion.",
+  "将在该账号的内置安全浏览器中打开官方链接": "Ouvre le lien officiel dans le navigateur sécurisé intégré de ce compte"
 }

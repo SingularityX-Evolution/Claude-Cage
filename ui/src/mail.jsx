@@ -1,11 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, Inbox, RefreshCw, ShieldAlert } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Copy, ExternalLink, Inbox, RefreshCw, ShieldAlert } from "lucide-react";
 import { api, writeClipboard } from "./api";
 import { copyTextWithFallback } from "./assigned-email.mjs";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
 import {
   MAIL_POLL_INTERVAL_MS,
+  extractMailPrimaryLoginLink,
   formatMailTime,
+  isClaudeLoginMessage,
   isPlainWebLink,
   mailAccountInitial,
   mailAccountName,
@@ -78,15 +80,33 @@ export function MailPanel({ visible = true, onStatus, onOpenTab, onOpenDesktop }
   const { state, error, busy, load, openLink, syncNow } = useMail(visible);
   const [selected, setSelected] = useState("");
   const [selectedMessage, setSelectedMessage] = useState("");
+  const [filterMode, setFilterMode] = useState("all");
   const [message, setMessage] = useState(null);
   const [messageError, setMessageError] = useState("");
   const [messageBusy, setMessageBusy] = useState(false);
+  const [openingLink, setOpeningLink] = useState(false);
   const [notice, setNotice] = useState("");
   const [copiedMailbox, setCopiedMailbox] = useState("");
   const copyTimer = useRef();
+  const detailPaneRef = useRef(null);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
+
   const accounts = state?.accounts || [];
   const account = accounts.find((item) => item.account_id === selected) || accounts[0];
+  const allMessages = account?.messages || [];
+  const claudeLoginCount = useMemo(
+    () => allMessages.reduce((count, item) => count + (isClaudeLoginMessage(item) ? 1 : 0), 0),
+    [allMessages],
+  );
+  const visibleMessages = useMemo(
+    () => (filterMode === "claude" ? allMessages.filter(isClaudeLoginMessage) : allMessages),
+    [allMessages, filterMode],
+  );
+  const primaryLoginLink = useMemo(
+    () => (message ? extractMailPrimaryLoginLink(message.body_html) : null),
+    [message],
+  );
+
   const copyMailbox = async (mailbox) => {
     const ok = await copyTextWithFallback(mailbox, { writeClipboardFn: writeClipboard });
     if (ok) {
@@ -108,10 +128,28 @@ export function MailPanel({ visible = true, onStatus, onOpenTab, onOpenDesktop }
     }
   }, [state, selected, accounts]);
 
+  // Default to the newest visible message so the right-hand reader is always populated.
+  useEffect(() => {
+    if (!visibleMessages.length) {
+      if (selectedMessage) setSelectedMessage("");
+      return;
+    }
+    if (!visibleMessages.some((item) => item.id === selectedMessage)) {
+      setSelectedMessage(visibleMessages[0].id);
+    }
+  }, [account?.account_id, visibleMessages, selectedMessage]);
+
+  useEffect(() => {
+    if (detailPaneRef.current) {
+      detailPaneRef.current.scrollTop = 0;
+    }
+  }, [selectedMessage, account?.account_id]);
+
   useEffect(() => {
     if (!account || !selectedMessage) {
       setMessage(null);
       setMessageError("");
+      setMessageBusy(false);
       return undefined;
     }
     let live = true;
@@ -136,15 +174,13 @@ export function MailPanel({ visible = true, onStatus, onOpenTab, onOpenDesktop }
     }
   };
 
-  const followLink = async (event) => {
-    const target = messageLinkTarget(event);
-    if (!target) return;
-    event.preventDefault();
-    if (!account || !message) return;
+  const openMessageUrl = async (target) => {
+    if (!account || !message || !target) return;
     if (!isPlainWebLink(target)) {
       setNotice(tr("只能打开邮件中的普通网页链接"));
       return;
     }
+    setOpeningLink(true);
     try {
       const result = await openLink(account.account_id, message.id, target);
       setNotice(tr("已在{0}的账号浏览器中打开链接。", mailAccountName(account)));
@@ -153,149 +189,238 @@ export function MailPanel({ visible = true, onStatus, onOpenTab, onOpenDesktop }
       else if (result?.desktop_instance_id) onOpenDesktop?.(result.desktop_instance_id);
     } catch (e) {
       setNotice(e.message);
+    } finally {
+      setOpeningLink(false);
     }
   };
 
+  const followLink = async (event) => {
+    const target = messageLinkTarget(event);
+    if (!target) return;
+    event.preventDefault();
+    await openMessageUrl(target);
+  };
+
+  const lastSyncLabel = account?.last_sync_at > 0
+    ? tr("最近同步 {0}", formatMailTime(account.last_sync_at, language))
+    : "";
+
   return (
     <div className="mail-panel">
-      <div className="mail-toolbar">
-        <div>
-          <h2>{tr("用户消息")}</h2>
-          <p>{tr("自动回填并实时同步已分配账号的受管邮件，在内置浏览器中打开官方链接。")}</p>
+      <div className="mail-topbar" role="region" aria-label={tr("当前收信邮箱")}>
+        <div className="mail-topbar-left">
+          {account?.mailbox ? (
+            <>
+              <span className="mail-mailbox-pill-label">{tr("当前收信邮箱")}：</span>
+              <code className="mail-mailbox-pill-value" dir="ltr">{account.mailbox}</code>
+              <span className="mail-mailbox-pill-hint">{tr("仅限使用此邮箱登录")}</span>
+              <button
+                type="button"
+                className={`mail-mailbox-copy${copiedMailbox === account.mailbox ? " is-copied" : ""}`}
+                onClick={() => copyMailbox(account.mailbox)}
+              >
+                {copiedMailbox === account.mailbox ? <Check size={13} /> : <Copy size={13} />}
+                <span>{copiedMailbox === account.mailbox ? tr("已复制") : tr("复制")}</span>
+              </button>
+            </>
+          ) : (
+            <span className="mail-topbar-empty">
+              {accounts.length ? tr("未分配接收邮箱，请联系管理员在服务端配置。") : tr("尚未配置任何 Claude 账号。")}
+            </span>
+          )}
         </div>
-        <button className="text-button" onClick={refreshInbox} disabled={busy !== ""}>
-          <RefreshCw size={15} />{tr("检查新邮件")}
-        </button>
-      </div>
-
-      {account?.mailbox && (
-        <div className="mail-mailbox-pill" role="region" aria-label={tr("当前收信邮箱")}>
-          <div className="mail-mailbox-pill-main">
-            <span className="mail-mailbox-pill-label">{tr("当前收信邮箱")}：</span>
-            <code className="mail-mailbox-pill-value" dir="ltr">{account.mailbox}</code>
-            <span className="mail-mailbox-pill-hint">{tr("仅限使用此邮箱登录")}</span>
-          </div>
-          <button
-            type="button"
-            className={`mail-mailbox-copy${copiedMailbox === account.mailbox ? " is-copied" : ""}`}
-            onClick={() => copyMailbox(account.mailbox)}
-          >
-            {copiedMailbox === account.mailbox ? <Check size={13} /> : <Copy size={13} />}
-            <span>{copiedMailbox === account.mailbox ? tr("已复制") : tr("复制")}</span>
+        <div className="mail-topbar-right">
+          {account && (
+            <span className={`mail-sync-indicator ${mailSyncStatusTone(account)}`}>
+              <span className="mail-sync-dot" aria-hidden="true" />
+              <span>{mailSyncStatusLabel(account)}</span>
+              {lastSyncLabel && <span className="mail-sync-time"> · {lastSyncLabel}</span>}
+            </span>
+          )}
+          <button type="button" className="mail-refresh-button" onClick={refreshInbox} disabled={busy !== ""}>
+            <RefreshCw size={14} className={busy !== "" ? "is-spinning" : ""} />
+            <span>{tr("检查新邮件")}</span>
           </button>
         </div>
-      )}
+      </div>
 
-      {state && !state.configured && (
-        <div className="mail-banner">
-          <ShieldAlert size={16} />
-          <span>{tr("此工作台尚未配置邮件服务，消息页只显示本机已授权的邮件副本。")}{state.config_error ? ` ${tr(state.config_error)}` : ""}</span>
-        </div>
-      )}
-      {(error || state?.identity_error) && (
-        <div className="mail-banner error" role="alert">{error || tr(state.identity_error)}</div>
-      )}
-      {state?.test_error && <div className="mail-banner error">{tr(state.test_error)}</div>}
-      {notice && <div className="mail-banner" role="status">{notice}</div>}
-
-      <div className="mail-layout">
-        <nav className="mail-accounts" role="tablist" aria-label={tr("账号")}>
+      {accounts.length > 1 && (
+        <nav className="mail-account-switcher" role="tablist" aria-label={tr("账号")}>
           {accounts.map((item) => (
-            <button key={item.account_id} role="tab" aria-selected={account?.account_id === item.account_id}
-              className={`mail-account ${account?.account_id === item.account_id ? "selected" : ""}`}
-              onClick={() => { setSelected(item.account_id); setSelectedMessage(""); setMessage(null); setNotice(""); }}>
+            <button
+              key={item.account_id}
+              type="button"
+              role="tab"
+              aria-selected={account?.account_id === item.account_id}
+              className={`mail-account-chip ${account?.account_id === item.account_id ? "selected" : ""}`}
+              onClick={() => { setSelected(item.account_id); setSelectedMessage(""); setMessage(null); setNotice(""); }}
+            >
               <span className="mail-avatar" aria-hidden="true">{mailAccountInitial(item)}</span>
-              <span className="mail-account-copy">
-                <strong>{mailAccountName(item)}</strong>
-                {item.test_account && <small><span className="mail-test-badge">{tr("测试账号")}</span></small>}
-                <small>{item.mailbox || tr("未分配接收邮箱")}</small>
-                <small className={`mail-status ${mailSyncStatusTone(item)}`}>{mailSyncStatusLabel(item)}</small>
-              </span>
+              <span className="mail-account-chip-name">{mailAccountName(item)}</span>
+              {item.test_account && <span className="mail-test-badge">{tr("测试账号")}</span>}
+              {item.mailbox && <span className="mail-account-chip-mailbox" dir="ltr">{item.mailbox}</span>}
             </button>
           ))}
-          {!accounts.length && <p className="mail-empty">{tr("尚未配置任何 Claude 账号。")}</p>}
         </nav>
+      )}
 
-        <section className="mail-main">
-          {!account ? <p className="mail-empty">{tr("请选择一个账号。")}</p> : (
-            <>
-              <div className="mail-account-header">
-                <div>
-                  <h3>{mailAccountName(account)}</h3>
-                  <p>{account.mailbox ? tr("已分配收件邮箱：{0}", account.mailbox) : tr("未分配接收邮箱，请联系管理员在服务端配置。")}</p>
-                </div>
-                <div className="mail-task-actions">
-                  <span className={`mail-status ${mailSyncStatusTone(account)}`}>
-                    {mailSyncStatusLabel(account)}
-                  </span>
-                </div>
+      {(state && !state.configured) || error || state?.identity_error || state?.test_error || account?.sync_error || notice ? (
+        <div className="mail-alerts">
+          {state && !state.configured && (
+            <div className="mail-banner">
+              <ShieldAlert size={15} />
+              <span>{tr("此工作台尚未配置邮件服务，消息页只显示本机已授权的邮件副本。")}{state.config_error ? ` ${tr(state.config_error)}` : ""}</span>
+            </div>
+          )}
+          {(error || state?.identity_error) && (
+            <div className="mail-banner error" role="alert">{error || tr(state.identity_error)}</div>
+          )}
+          {state?.test_error && <div className="mail-banner error">{tr(state.test_error)}</div>}
+          {account?.sync_error && <div className="mail-banner error" role="status">{account.sync_error}</div>}
+          {notice && <div className="mail-banner" role="status">{notice}</div>}
+        </div>
+      ) : null}
+
+      {!account ? (
+        <div className="mail-empty-stage">
+          <Inbox size={26} />
+          <p>{accounts.length ? tr("请选择一个账号。") : tr("尚未配置任何 Claude 账号。")}</p>
+        </div>
+      ) : (
+        <div className="mail-split">
+          <aside className="mail-list-pane" aria-label={tr("邮件副本")}>
+            <div className="mail-list-header">
+              <div className="mail-list-title">
+                <span>{tr("邮件副本")}</span>
+                <span className="mail-list-count">{visibleMessages.length}</span>
               </div>
+              <div className="mail-filter-group" role="tablist" aria-label={tr("邮件副本")}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={filterMode === "all"}
+                  className={`mail-filter-tab ${filterMode === "all" ? "selected" : ""}`}
+                  onClick={() => setFilterMode("all")}
+                >
+                  {tr("全部")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={filterMode === "claude"}
+                  className={`mail-filter-tab ${filterMode === "claude" ? "selected" : ""}`}
+                  onClick={() => setFilterMode("claude")}
+                >
+                  <span>{tr("Claude 登录信")}</span>
+                  {claudeLoginCount > 0 && <span className="mail-filter-count">{claudeLoginCount}</span>}
+                </button>
+              </div>
+            </div>
 
-              {account.sync_error && (
-                <div className="mail-banner error" role="status">{account.sync_error}</div>
-              )}
-
-              <div className="mail-messages">
-                <h4>
-                  {tr("邮件副本")}
-                  <span>{account.messages?.length || 0}</span>
-                  {account.last_sync_at > 0 && (
-                    <small className="mail-task-meta"> · {tr("最近同步 {0}", formatMailTime(account.last_sync_at, language))}</small>
-                  )}
-                </h4>
-                {!account.messages?.length ? (
-                  <p className="mail-empty">{tr("暂无邮件副本。历史邮件与新到达的授权邮件会自动同步到此处。")}</p>
-                ) : (
-                  <ul>
-                    {account.messages.map((item) => (
+            <div className="mail-list-scroll">
+              {!visibleMessages.length ? (
+                <p className="mail-list-empty">
+                  {filterMode === "claude" && allMessages.length > 0
+                    ? tr("暂无 Claude 登录验证邮件。点击「全部」可查看所有已同步邮件。")
+                    : tr("暂无邮件副本。历史邮件与新到达的授权邮件会自动同步到此处。")}
+                </p>
+              ) : (
+                <ul className="mail-list">
+                  {visibleMessages.map((item) => {
+                    const isClaude = isClaudeLoginMessage(item);
+                    const sender = item.from?.name || item.from?.address || tr("未知发件人");
+                    const isSelected = selectedMessage === item.id;
+                    return (
                       <li key={item.id}>
-                        <button className={`mail-message-row ${selectedMessage === item.id ? "selected" : ""}`}
-                          onClick={() => setSelectedMessage(item.id)}>
+                        <button
+                          type="button"
+                          aria-pressed={isSelected}
+                          className={`mail-message-row${isSelected ? " selected" : ""}${isClaude ? " is-claude" : ""}`}
+                          onClick={() => setSelectedMessage(item.id)}
+                        >
+                          <span className="mail-row-top">
+                            <span className="mail-row-sender-wrap">
+                              <span className="mail-row-sender">{sender}</span>
+                              {isClaude && <span className="mail-claude-badge">{tr("Claude 登录")}</span>}
+                            </span>
+                            <span className="mail-row-time">{formatMailTime(item.date, language)}</span>
+                          </span>
                           <span className="mail-message-subject">
                             {item.test && <span className="mail-test-badge">{tr("测试副本")}</span>}
                             {item.subject || tr("（无主题）")}
                           </span>
-                          <span className="mail-message-meta">
-                            {item.from?.name || item.from?.address || tr("未知发件人")} · {formatMailTime(item.date, language)}
-                          </span>
                           {item.preview && <span className="mail-message-preview">{item.preview}</span>}
                         </button>
                       </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </aside>
 
-              {selectedMessage && (
-                <article className="mail-detail">
-                  {messageBusy && <p className="mail-empty">{tr("正在读取邮件副本…")}</p>}
-                  {messageError && <p className="mail-banner error">{messageError}</p>}
-                  {message && !messageBusy && (
-                    <>
-                      <header>
+          <section className="mail-detail-pane" ref={detailPaneRef} aria-label={tr("用户消息")}>
+            {!selectedMessage ? (
+              <div className="mail-empty-stage">
+                <Inbox size={26} />
+                <p>{tr("请选择左侧的一封邮件查看正文与登录链接。")}</p>
+              </div>
+            ) : (
+              <article className="mail-detail">
+                {messageBusy && <p className="mail-empty">{tr("正在读取邮件副本…")}</p>}
+                {messageError && <p className="mail-banner error">{messageError}</p>}
+                {message && !messageBusy && (
+                  <>
+                    <header className="mail-detail-header">
+                      <div className="mail-detail-title-row">
                         <h3>{message.subject || tr("（无主题）")}</h3>
                         {message.test && <span className="mail-test-badge">{tr("明确标注的测试副本")}</span>}
-                        <dl>
-                          <dt>{tr("发件人")}</dt><dd>{message.from?.name ? `${message.from.name} <${message.from.address}>` : message.from?.address}</dd>
-                          <dt>{tr("收件人")}</dt><dd>{(message.to || []).map((address) => address.name ? `${address.name} <${address.address}>` : address.address).join("，")}</dd>
-                          <dt>{tr("时间")}</dt><dd>{formatMailTime(message.date, language)}</dd>
-                        </dl>
-                      </header>
-                      <div className="mail-body" onClick={followLink}
-                        // The server sanitizes this copy and rewrites links for the account browser.
-                        dangerouslySetInnerHTML={{ __html: message.body_html || "" }} />
-                      <footer>
-                        <Inbox size={14} />
-                        {tr("邮件原件由受信邮件服务自动回填并实时同步；链接只会在该账号的 Cage 浏览器中打开。")}
-                      </footer>
-                    </>
-                  )}
-                </article>
-              )}
-            </>
-          )}
-        </section>
-      </div>
+                      </div>
+                      <dl className="mail-detail-meta">
+                        <dt>{tr("发件人")}</dt>
+                        <dd>{message.from?.name ? `${message.from.name} <${message.from.address}>` : (message.from?.address || tr("未知发件人"))}</dd>
+                        <dt>{tr("收件人")}</dt>
+                        <dd>{(message.to || []).map((address) => address.name ? `${address.name} <${address.address}>` : address.address).join("，")}</dd>
+                        <dt>{tr("时间")}</dt>
+                        <dd>{formatMailTime(message.date, language)}</dd>
+                      </dl>
+                    </header>
+
+                    {primaryLoginLink && (
+                      <div className="mail-primary-action">
+                        <button
+                          type="button"
+                          className="primary mail-open-login-button"
+                          disabled={openingLink}
+                          onClick={() => openMessageUrl(primaryLoginLink.url)}
+                        >
+                          <ExternalLink size={15} />
+                          <span>{tr("在内置浏览器打开登录链接")}</span>
+                        </button>
+                        <span className="mail-primary-action-hint">
+                          {tr("将在该账号的内置安全浏览器中打开官方链接")} · <code dir="ltr">{primaryLoginLink.host}</code>
+                        </span>
+                      </div>
+                    )}
+
+                    <div
+                      className="mail-body"
+                      onClick={followLink}
+                      // The server sanitizes this copy and rewrites links for the account browser.
+                      dangerouslySetInnerHTML={{ __html: message.body_html || "" }}
+                    />
+
+                    <footer className="mail-detail-footer">
+                      <Inbox size={14} />
+                      <span>{tr("邮件原件由受信邮件服务自动回填并实时同步；链接只会在该账号的 Cage 浏览器中打开。")}</span>
+                    </footer>
+                  </>
+                )}
+              </article>
+            )}
+          </section>
+        </div>
+      )}
     </div>
   );
 }

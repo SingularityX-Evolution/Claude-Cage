@@ -3814,5 +3814,11 @@
   "暂时无法连接账号激活校验服务，请检查网络或稍后重试。": "Temporarily unable to reach the account activation service. Please check your network or try again later.",
   "当前飞书邮箱": "Current Feishu email",
   "复制飞书邮箱": "Copy Feishu email",
-  "重新检查激活状态": "Check activation again"
+  "重新检查激活状态": "Check activation again",
+  "Claude 登录信": "ایمیل ورود Claude",
+  "Claude 登录": "ورود Claude",
+  "在内置浏览器打开登录链接": "باز کردن لینک ورود در مرورگر داخلی",
+  "暂无 Claude 登录验证邮件。点击「全部」可查看所有已同步邮件。": "هنوز ایمیل تأیید ورود Claude وجود ندارد. برای دیدن همه ایمیل‌های همگام‌سازی‌شده «همه» را کلیک کنید.",
+  "请选择左侧的一封邮件查看正文与登录链接。": "یک ایمیل از سمت چپ انتخاب کنید تا متن کامل و لینک‌های ورود را ببینید.",
+  "将在该账号的内置安全浏览器中打开官方链接": "لینک رسمی در مرورگر امن داخلی این حساب باز خواهد شد"
 }

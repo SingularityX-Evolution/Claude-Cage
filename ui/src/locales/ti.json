@@ -3814,5 +3814,11 @@
   "暂时无法连接账号激活校验服务，请检查网络或稍后重试。": "Temporarily unable to reach the account activation service. Please check your network or try again later.",
   "当前飞书邮箱": "Current Feishu email",
   "复制飞书邮箱": "Copy Feishu email",
-  "重新检查激活状态": "Check activation again"
+  "重新检查激活状态": "Check activation again",
+  "Claude 登录信": "ናይ Claude መእተዊ ኢመይል",
+  "Claude 登录": "Claude መእተዊ",
+  "在内置浏览器打开登录链接": "ናይ መእተዊ መተሓሓዚ ኣብ ውሽጣዊ መርበብ ክፈት",
+  "暂无 Claude 登录验证邮件。点击「全部」可查看所有已同步邮件。": "ክሳብ ሕጂ ናይ Claude መእተዊ መረጋገጺ ኢመይላት የለዉን። ኩሎም ዝተዋደዱ ኢመይላት ንምርኣይ «ኩሉ» ጠውቕ።",
+  "请选择左侧的一封邮件查看正文与登录链接。": "ምሉእ ትሕዝቶን ናይ መእተዊ መተሓሓዝታትን ንምርኣይ ካብ ጸጋም ሓንቲ ኢመይል ምረጽ።",
+  "将在该账号的内置安全浏览器中打开官方链接": "ነቲ ወግዓዊ መተሓሓዚ ኣብ ውሽጣዊ ውሑስ መርበብ ናይዚ ኣካውንት ክኸፍቶ እዩ"
 }
