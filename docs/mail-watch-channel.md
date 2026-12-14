@@ -18,19 +18,42 @@ Only the host `cage serve` process reads these environment variables:
 
 | Variable | Meaning |
 | --- | --- |
-| `CAGE_TAILCAT_KEY_FILE` | Absolute path to the host's `0600` Tailcat client private key JSON (`client.private.json`). |
-| `CAGE_TAILCAT_ADDRESS_FILE` | Absolute path to the host's `0600` file containing the peer Tailcat address (`tc...`). |
+| `CAGE_TAILCAT_ADDRESS_FILE` | Optional absolute path to the host's `0600` file containing the peer Tailcat gateway address (`tc...`). Defaults to `<profile>/tailcat-gateway.addr` when present. |
+| `CAGE_TAILCAT_KEY_FILE` | Optional override path to an explicit `0600` Tailcat client private key JSON. Leave unset in standard multi-employee desktop deployments so each profile automatically generates and persists its own unique `0600` `<profile>/tailcat-device.private.json` key. |
 | `CAGE_TAILCAT_MAIL_HOST` | Optional override for the private mail service hostname (default `mailwatch.mini.tailcat`). |
 | `CAGE_TAILCAT_CLASH_HOST` | Optional override for the private Clash subscription hostname (default `clashsub.mini.tailcat`). |
 | `LOCAL_MAIL_WATCH_BASE_URL` | Set to `http://mailwatch.mini.tailcat` (or `http://127.0.0.1:<port>` for local single-host tests). |
 | `LOCAL_MAIL_WATCH_TOKEN` | Service-to-service bearer token (never sent to the UI, logs, or guest). |
 
-The controller validates that both `CAGE_TAILCAT_KEY_FILE` and
-`CAGE_TAILCAT_ADDRESS_FILE` are absolute, non-symlink, regular `0600` files
-before starting a single managed `tailcat forward --bind=127.0.0.1 <peer>
-0:18746 0:18444` child process tied to the controller's lifetime context. If
-either file is missing, unreadable, or has unsafe permissions, requests fail
-closed without falling back to public DNS or host proxies.
+### Per-device WireGuard keys and `<key_file>.lock` anti-kicking protection
+
+Sharing a single WireGuard client `nodekey` across two concurrent `tailcat`
+processes (for example, an operator's personal SSH tunnel agent and a Cage
+sidecar, or two employee laptops) causes DERP `dup client` disconnects and
+handshake thrashing. To prevent this by construction:
+
+1. **Per-device auto-generated key**: When `CAGE_TAILCAT_KEY_FILE` is omitted,
+   `cage serve` automatically invokes `tailcat genkey --client` once per
+   profile and persists a unique `0600` key at
+   `<profile>/tailcat-device.private.json`. Never bundle or share an operator's
+   SSH client key across employee devices.
+2. **Exclusive `<key_file>.lock` + active port probe**: Before starting
+   `tailcat forward --bind=127.0.0.1 <peer> 0:18746 0:18444`, the controller
+   acquires an exclusive OS file lock on `<key_file>.lock`. Two `tailcat`
+   processes can never run concurrently with the same private key on the same
+   host:
+   - If another live process already holds `<key_file>.lock` for the exact same
+     peer (matched by SHA-256 hash, never storing raw `tc...` addresses in the
+     lock file) and its advertised loopback listener passes a live TCP probe,
+     the caller safely reuses that active port without spawning a duplicate
+     process.
+   - If `<key_file>.lock` is held for a different peer or no healthy listener
+     is available, the dial fails closed (`Tailcat key is already in use by
+     another process`).
+3. **Strict file validation**: Both the peer address file and the client key
+   file must be absolute, non-symlink, regular `0600` files. If validation
+   fails, requests fail closed without falling back to public DNS or host
+   proxies.
 
 ### HTTP proxy bypass and SSRF protection
 
@@ -42,46 +65,46 @@ closed without falling back to public DNS or host proxies.
 - Standard loopback services (`127.0.0.1`, `localhost`, `[::1]`) retain
   explicit proxy bypass for single-host testing.
 
-## Mac mini server port policy
+## Mac mini dual-gateway isolation policy
 
-The Mac mini `Tailcat-HK` LaunchDaemon runs `tailcat serve` bound to its
-`--allow=nodekey:<client-pubkey>` allowlist and forwards only explicit loopback
-targets:
+To isolate operator administration from multi-employee Cage clients with zero
+DERP session contention:
 
-- `18746:127.0.0.1:18746` (`LocalMailWatch`)
-- `18444:127.0.0.1:18444` (`ClashSubscription`)
-- `ssh` (key-authenticated administrative SSH)
+1. **Operator admin daemon (`local.tailcat.hk-listener`, root LaunchDaemon)**:
+   - Reserved exclusively for operator SSH maintenance and admin console access
+     via `--allow=nodekey:<operator-pubkey>`.
+   - Serves `ssh`, `18746:127.0.0.1:18746`, and `18444:127.0.0.1:18444`.
+   - Never share its client private key with Cage desktop profiles.
+2. **Dedicated Cage client gateway (`local.cage.tailcat-gateway`, user LaunchAgent)**:
+   - Runs under the unprivileged `mc_mini_8_256` LaunchAgent (`KeepAlive`,
+     `Umask 077`, no `sudo` required) with its own persistent `0600` server key
+     (`~/Library/Application Support/LocalMailWatch/cage-gateway-server.private.json`,
+     generated via `tailcat genkey --fixed-region --psk=true`).
+   - Serves **only** `18746:127.0.0.1:18746` and `18444:127.0.0.1:18444` with
+     `--full-address --psk=true` (writing its persistent `0600` address to
+     `~/Library/Application Support/LocalMailWatch/cage-gateway.addr`).
+   - **Strictly forbids `ssh` and `no-auth-ssh`**. Security is enforced in
+     depth by WireGuard PSK (`--psk=true`), `LocalMailWatch` per-service
+     `Bearer <local.key>`, single-identity `X-Cage-SSO-Email` scoping, and
+     independent `admin.key` isolation on `/admin` and `/v1/admin/*` (which
+     rejects `local.key` and Cloudflare proxy headers with `403`).
 
-Never enable `0.0.0.0` listeners or anonymous access. Keep private key files
-(`listener.private.json` on the mini, `client.private.json` on the host) mode
-`0600` and excluded from git, logs, and API responses.
+Never enable `0.0.0.0` listeners or anonymous access. Keep all private key and
+gateway address files (`listener.private.json`,
+`cage-gateway-server.private.json`, `cage-gateway.addr`,
+`tailcat-device.private.json`) mode `0600` and excluded from git, logs, and API
+responses.
 
-## Migrating away from the temporary SSH loopback tunnel
+## Migrating a pilot or employee profile to the dedicated client gateway
 
-Before host-native Tailcat integration, the isolated pilot used a per-user SSH
-LaunchAgent (`ai.singularityx.cage-mailwatch-tunnel`) forwarding
-`127.0.0.1:18747 -> 127.0.0.1:18746`.
-
-To cut over an isolated pilot to host-native Tailcat while keeping fast rollback:
-
-1. Back up `pilot.env` and verify `CAGE_TAILCAT_KEY_FILE` and
-   `CAGE_TAILCAT_ADDRESS_FILE` are `0600` files.
-2. Update `pilot.env`:
-   - `LOCAL_MAIL_WATCH_BASE_URL=http://mailwatch.mini.tailcat`
-   - `CAGE_TAILCAT_KEY_FILE=<abs-path-to-client.private.json>`
-   - `CAGE_TAILCAT_ADDRESS_FILE=<abs-path-to-mac-address.txt>`
-3. Stop the temporary SSH tunnel job (the plist remains on disk for rollback):
-   ```sh
-   launchctl bootout "gui/$(id -u)/ai.singularityx.cage-mailwatch-tunnel"
-   ```
-4. Restart the pilot workbench and verify `GET /api/mail` reports live sync.
-
-To roll back if ever needed, restore `LOCAL_MAIL_WATCH_BASE_URL=http://127.0.0.1:18747`
-and re-bootstrap the SSH plist:
-
-```sh
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/ai.singularityx.cage-mailwatch-tunnel.plist"
-```
+1. Place the `0600` gateway address file at `<profile>/tailcat-gateway.addr`
+   (or set `CAGE_TAILCAT_ADDRESS_FILE=<abs-path>`).
+2. Leave `CAGE_TAILCAT_KEY_FILE` unset so the profile automatically generates
+   and persists its own `0600` `<profile>/tailcat-device.private.json`.
+3. Set `LOCAL_MAIL_WATCH_BASE_URL=http://mailwatch.mini.tailcat`.
+4. Stop any legacy per-user SSH loopback forwarder (`ai.singularityx.cage-mailwatch-tunnel`)
+   if still loaded, then restart the workbench and verify `GET /api/mail`
+   reports live sync.
 
 ### Retaining `cloudflared` until cutover sign-off
 
