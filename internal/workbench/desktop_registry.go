@@ -314,7 +314,7 @@ func (s *Server) newAccountDesktop(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	jsonReply(w, entry)
+	jsonReply(w, s.desktopForContext(r.Context(), entry))
 }
 
 func (s *Server) updateAccountDesktopMetadata(w http.ResponseWriter, r *http.Request) {
@@ -367,7 +367,7 @@ func (s *Server) updateAccountDesktopMetadata(w http.ResponseWriter, r *http.Req
 		requestError(w, err)
 		return
 	}
-	jsonReply(w, entry)
+	jsonReply(w, s.desktopForContext(r.Context(), entry))
 }
 
 func (s *Server) deleteAccountDesktop(w http.ResponseWriter, r *http.Request) {
@@ -721,7 +721,7 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 		e.Running = observed[id].Running
 		e.Generation = observed[id].Generation
 		e.BrowserOnly = observed[id].BrowserOnly
-		instances = append(instances, e)
+		instances = append(instances, s.desktopForContext(r.Context(), e))
 	}
 	if !scoped && list.hasDefaultDesktop() {
 		add("default")
@@ -731,7 +731,7 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		e := desktopEntry{ID: a.ID, AccountID: a.ID, Number: a.Number, Label: a.Label, Dedicated: a.DesktopDedicatedNetwork || a.ProxyNodeID != "", Running: observed[a.DesktopInstanceID].Running}
-		accounts = append(accounts, e)
+		accounts = append(accounts, s.desktopForContext(r.Context(), e))
 		if a.DesktopInstanceID != "" && a.DesktopInstanceID != "default" {
 			add(a.DesktopInstanceID)
 		}

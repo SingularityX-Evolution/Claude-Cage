@@ -294,3 +294,52 @@ test("realtime mail sync status helpers distinguish connected, retrying and erro
   assert.equal(mailSyncStatusLabel({ sync_status: "error", mailbox: "a@b.com" }), "同步异常");
   assert.equal(mailSyncStatusTone({ sync_status: "error" }), "error");
 });
+
+test("MailPanel clears cached list and HTML on inactive polling response and locks SSOGate", async t => {
+  const { window } = parseHTML("<html><body><div id='root'></div></body></html>");
+  Object.assign(globalThis, {
+    window, Event: window.Event, document: window.document, location: new URL("http://localhost/"),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  window.location = globalThis.location;
+  const vite = await createServer({
+    root: fileURLToPath(new URL("../", import.meta.url)), configFile: false, appType: "custom",
+    server: { middlewareMode: true, hmr: false, watch: null },
+  });
+  t.after(() => vite.close());
+  const { MailPanel } = await vite.ssrLoadModule("/src/mail.jsx");
+  const { SSOGate } = await vite.ssrLoadModule("/src/sso.jsx");
+  const { setClientContext } = await vite.ssrLoadModule("/src/client-context.mjs");
+  setClientContext({ mode: "local", connection_id: "local" });
+  let poll, calls = 0, events = 0;
+  window.addEventListener("cage-sso-inactive", () => events++);
+  const schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    if (ms === 3000) { poll = fn; return; }
+    return schedule(fn, ms, ...args);
+  });
+  t.mock.method(globalThis, "fetch", async path => {
+    if (path === "/api/sso/status") return Response.json({
+      enabled: true, authenticated: true, employee: { is_admin: true, expires_at: Date.now() / 1000 + 300 },
+      claudeActivation: { activated: true },
+    });
+    if (path === "/api/mail") {
+      if (++calls > 1) return Response.json({ code: "claude_account_not_activated", status: "disabled" }, { status: 403 });
+      return Response.json({ configured: true, accounts: [{ account_id: "pilot", messages: [{ id: "one", subject: "list-marker" }] }] });
+    }
+    if (path.endsWith("/messages/one")) return Response.json({ id: "one", body_html: "<p>detail-marker</p>" });
+    throw Error("unexpected path");
+  });
+  const element = document.querySelector("#root");
+  const root = createRoot(element);
+  t.after(() => act(() => root.unmount()));
+  await act(() => root.render(React.createElement(SSOGate, null, React.createElement(MailPanel))));
+  assert.match(element.textContent, /list-marker/);
+  assert.match(element.textContent, /detail-marker/);
+  await act(async () => { await poll(); });
+  assert.equal(calls, 2);
+  assert.equal(events, 1);
+  assert.doesNotMatch(element.textContent, /list-marker|detail-marker/);
+  assert.equal(element.querySelector(".mail-split"), null);
+  assert.match(element.textContent, /Claude 账号暂未激活，请联系管理员/);
+});

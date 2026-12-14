@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -145,8 +146,8 @@ func TestAccountBrowserActiveLegacyMigration(t *testing.T) {
 	if j < 0 || k < 0 {
 		t.Fatal("missing migration gate")
 	}
-	gate := strings.NewReplacer("/proc/", "./proc/", "/run/", "./run/", "-S ", "-f ").Replace(linuxAccountDesktop[i : i+j])
-	for _, mode := range []string{"ok", "bad-slice", "bad-netns", "no-relay", "bad-rule"} {
+	gate := strings.NewReplacer("/proc/", "./proc/", "/run/", "./run/", "-S /run/", "-f ./run/", "-S $runtime", "-f $runtime").Replace(linuxAccountDesktop[i : i+j])
+	for _, mode := range []string{"ok", "bad-slice", "bad-netns", "no-relay", "dead-relay", "shadowed", "bad-rule"} {
 		t.Run(mode, func(t *testing.T) {
 			script := `set -eu
 route_id=abababababababababababab
@@ -156,6 +157,8 @@ runtime=./run/$unit
 profile=persistent
 action=browser
 state=active
+relay_pid=123
+python3() { cat >/dev/null; [[ $mode != dead-relay ]]; }
 slice=system.slice
 systemctl() {
  case "$1 $2" in
@@ -168,7 +171,9 @@ systemctl() {
 sudo() {
  case "$1 $2" in
  "systemctl stop") state=inactive;;
- "-n ip") [[ $mode != bad-rule ]];;
+ "-n ip")
+   if [[ "$*" == *" -S OUTPUT" ]]; then echo "-A OUTPUT rule"; [[ $mode != shadowed ]] || echo "-A OUTPUT other"; fi
+   [[ $mode != bad-rule ]];;
  *) exit 8;;
  esac
 }
@@ -196,6 +201,103 @@ echo migrated
 				}
 			} else if cmd.ProcessState.ExitCode() != 2 {
 				t.Fatalf("expected fail closed: %v %s", err, out)
+			}
+		})
+	}
+}
+
+const desktopTestPath = "/api/desktop-instances/" + ssoTestAccountA + "/"
+
+func desktopTestEmployee(t *testing.T) (*ssoHarness, string) {
+	t.Helper()
+	h := newSSOHarness(t)
+	token := h.loginAs("subject-alice", "alice@singularity-x.ai", "Alice")
+	if h.request("GET", "/api/sso/status", token, "").Code != 200 {
+		t.Fatal("session missing")
+	}
+	markTestVMRunning(t, h.server)
+	return h, token
+}
+
+func submitDesktopTestJob(t *testing.T, h *ssoHarness, token, path, action string) Job {
+	t.Helper()
+	res := h.request("POST", path+action, token, "{}")
+	var job Job
+	if res.Code != 200 || json.Unmarshal([]byte(res.Body), &job) != nil || !job.Running || job.ID == "" || path != "/api/desktop-instances/"+job.Target+"/" {
+		t.Fatalf("invalid admission: HTTP %d", res.Code)
+	}
+	return job
+}
+
+func assertDesktopDenied(t *testing.T, h *ssoHarness, token string) {
+	t.Helper()
+	for _, action := range []string{"vnc-credentials", "vnc", "input", "clipboard", "resize"} {
+		method, body := "GET", ""
+		if action == "resize" {
+			method, body = "POST", `{"width":1024,"height":768}`
+		}
+		res := h.request(method, desktopTestPath+action, token, body)
+		if res.Code != 409 || strings.Contains(res.Body, "password") || !strings.Contains(res.Body, "隔离校验") {
+			t.Fatalf("%s missed isolation gate: HTTP %d", action, res.Code)
+		}
+	}
+}
+
+func TestAccountBrowserQueuedAndFailedMigration(t *testing.T) {
+	h, token := desktopTestEmployee(t)
+	s := h.server
+	var calls atomic.Int32
+	s.desktopAction = func(context.Context, string, claudeAccount, string) error {
+		calls.Add(1)
+		return errors.New("relay preparation failed")
+	}
+	func() {
+		s.op.Lock()
+		defer s.op.Unlock()
+		job := submitDesktopTestJob(t, h, token, desktopTestPath, "browser")
+		if res := h.request("GET", desktopTestPath+"jobs/"+job.ID, token, ""); res.Code != 200 || !strings.Contains(res.Body, `"running":true`) {
+			t.Fatal("cannot follow queued job")
+		}
+		assertDesktopDenied(t, h, token)
+		if calls.Load() != 0 {
+			t.Fatal("action bypassed operation lock")
+		}
+	}()
+	if job := awaitJobIdle(t, &s.jobs); job.Error == "" || calls.Load() != 1 {
+		t.Fatal("expected failure before launch")
+	}
+	assertDesktopDenied(t, h, token)
+}
+
+func TestRevokedBindingCancelsQueuedDesktopAction(t *testing.T) {
+	for _, mode := range []string{"disabled", "version", "logout", "dequeue"} {
+		t.Run(mode, func(t *testing.T) {
+			h, token := desktopTestEmployee(t)
+			s := h.server
+			var calls atomic.Int32
+			s.desktopAction = func(context.Context, string, claudeAccount, string) error { calls.Add(1); return nil }
+			func() {
+				s.op.Lock()
+				defer s.op.Unlock()
+				submitDesktopTestJob(t, h, token, desktopTestPath, "stop")
+				path := "/api/sso/refresh-binding"
+				if mode == "logout" {
+					path = "/api/sso/logout"
+				} else {
+					const email = "alice@singularity-x.ai"
+					s.mailCtl.bindingResolver.(*fakeBindingResolver).set(email, mailBindingResolution{SSOEmail: email, ClaudeEmail: "alice+claude@singularity-x.ai", Activated: mode == "version", Epoch: "changed", Reason: "disabled"})
+				}
+				if mode != "dequeue" {
+					if h.request("POST", path, token, "{}").Code != 200 {
+						t.Fatal("revocation failed")
+					}
+					if !awaitJobIdle(t, &s.jobs).Canceled {
+						t.Fatal("queue still live")
+					}
+				}
+			}()
+			if !awaitJobIdle(t, &s.jobs).Canceled || calls.Load() != 0 {
+				t.Fatal("revoked desktop action executed")
 			}
 		})
 	}

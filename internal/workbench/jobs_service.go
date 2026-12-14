@@ -43,6 +43,10 @@ func (s *Server) submitJobWithInitiator(initiator, kind string, run func() error
 }
 
 func (s *Server) submitJobWithInitiatorTarget(initiator, kind, target string, run func() error) (Job, error) {
+	return s.submitScopedJob(initiator, kind, target, run, jobScope{})
+}
+
+func (s *Server) submitScopedJob(initiator, kind, target string, run func() error, scope jobScope) (Job, error) {
 	agentInstall := initiator == jobInitiatorAgent && (kind == "guest-install" || kind == "start" && s.localVMStorage() && !s.limaEnvironmentPrepared())
 	s.mu.Lock()
 	if s.closing {
@@ -60,7 +64,7 @@ func (s *Server) submitJobWithInitiatorTarget(initiator, kind, target string, ru
 		afterSuccess = func() error { return s.account.lockAccess(true) }
 	}
 	intentFailed := false
-	job, err := s.jobs.submitWithInitiatorTarget(&s.op, kind, target, initiator, s.safety.pauseVersion, func() error {
+	job, err := s.jobs.submitScoped(&s.op, kind, target, initiator, s.safety.pauseVersion, func() error {
 		if kind == "safety" || (kind == "start" || kind == "restore") {
 			if err := s.saveNetworkIntentLocked(false); err != nil {
 				intentFailed = true
@@ -71,7 +75,7 @@ func (s *Server) submitJobWithInitiatorTarget(initiator, kind, target string, ru
 			s.monitorCancel()
 		}
 		return nil
-	}, afterSuccess, run)
+	}, afterSuccess, run, scope)
 	if err == nil && agentInstall {
 		// A window opened after admission may follow this job. Its polls must
 		// not take the Agent's lease, including while the Agent handles a retry.

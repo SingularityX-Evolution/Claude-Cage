@@ -228,3 +228,90 @@ test("explicit host refusal stops copy and paste without fallback or guest actio
   }), false);
   assert.equal(calls, 0);
 });
+
+test("DesktopPane keeps the assigned email in its header and binds X11 actions to the verified connection", async t => {
+  const { window } = parseHTML("<html><body><div id='root'></div></body></html>");
+  const calls = [];
+  let client, hostOK = true, guestOK = true, verified = false;
+  class DesktopRFB extends window.EventTarget {
+    constructor() { super(); client = this; }
+    focus() { calls.push("focus"); }
+    clipboardPasteFrom(value) { calls.push(["clipboard", value]); return guestOK; }
+    cagePasteText(value) { calls.push(["paste", value]); return guestOK; }
+    disconnect() {}
+    sendKey() {}
+  }
+  Object.assign(globalThis, {
+    window, Event: window.Event, document: window.document, location: new URL("http://localhost/"),
+    IS_REACT_ACT_ENVIRONMENT: true, DesktopRFB,
+  });
+  window.location = globalThis.location;
+  Object.defineProperty(globalThis, "navigator", { configurable: true,
+    value: { userAgent: "fixture", platform: "MacIntel", clipboard: { writeText: async value => { calls.push(["host", value]); return hostOK; } } } });
+  const vite = await createServer({
+    root: fileURLToPath(new URL("../", import.meta.url)), configFile: false, appType: "custom",
+    server: { middlewareMode: true, hmr: false, watch: null },
+    plugins: [{
+      name: "desktop-fixture", enforce: "pre",
+      resolveId(id) {
+        if (id.endsWith("/novnc/core/rfb.js")) return "\0desktop-rfb";
+        if (id === "./remote-input") return "\0desktop-input";
+        if (id === "./remote-display.mjs") return "\0desktop-display";
+      },
+      load(id) {
+        if (id === "\0desktop-rfb") return "export default globalThis.DesktopRFB";
+        if (id === "\0desktop-input") return "export const installRemoteInput = () => ({dispose() {}})";
+        if (id === "\0desktop-display") return "export const followDisplaySize = () => ({dispose() {}})";
+      },
+    }],
+  });
+  t.after(() => vite.close());
+  const { DesktopPane } = await vite.ssrLoadModule("/src/account-desktops.jsx");
+  const { setClientContext } = await vite.ssrLoadModule("/src/client-context.mjs");
+  setClientContext({ mode: "local", connection_id: "local" });
+  const email = "assigned@example.test";
+  t.mock.method(globalThis, "fetch", async path => {
+    assert.equal(path, "/api/desktop-instances/pilot/vnc-credentials");
+    return Response.json({ isolation_verified: verified, assignedEmail: email });
+  });
+  const element = document.querySelector("#root");
+  const root = createRoot(element);
+  t.after(() => act(() => root.unmount()));
+  const render = generation => act(() => root.render(React.createElement(DesktopPane, {
+    account: { id: "pilot", label: "Pilot", assignedEmail: email, generation },
+    focused: true, visible: true, claudeDesktop: true, onControl() {}, close() {},
+  })));
+  await render(1);
+  const header = element.querySelector("header");
+  assert.match(header.textContent, /Pilot.*分配登录邮箱.*assigned@example.test.*仅限使用此邮箱登录.*复制邮箱.*填入输入框.*关闭实例/);
+  const copy = header.querySelector('[aria-label="复制邮箱"]');
+  const fill = header.querySelector('[aria-label="填入输入框"]');
+  assert.equal(fill.disabled, true);
+  await act(async () => { copy.click(); });
+  assert.deepEqual(calls.splice(0), [["host", email]]);
+  await act(() => client.dispatchEvent(new window.Event("connect")));
+  assert.equal(fill.disabled, true);
+  calls.length = 0;
+  await act(async () => { copy.click(); });
+  assert.deepEqual(calls.splice(0), [["host", email]]);
+  verified = true;
+  await render(2);
+  assert.equal(fill.disabled, true);
+  await act(() => client.dispatchEvent(new window.Event("connect")));
+  assert.equal(fill.disabled, false);
+  calls.length = 0;
+  await act(async () => { copy.click(); });
+  assert.deepEqual(calls.splice(0), [["host", email], ["clipboard", email], "focus"]);
+  await act(async () => { fill.click(); });
+  assert.deepEqual(calls.splice(0), [["host", email], "focus", ["paste", email]]);
+  hostOK = false;
+  await act(async () => { fill.click(); });
+  assert.deepEqual(calls.splice(0), [["host", email]]);
+  assert.match(element.textContent, /粘贴未完成/);
+  hostOK = true;
+  guestOK = false;
+  await act(async () => { copy.click(); });
+  assert.match(element.textContent, /复制未完成/);
+  await act(() => client.dispatchEvent(new window.Event("disconnect")));
+  assert.equal(fill.disabled, true);
+});

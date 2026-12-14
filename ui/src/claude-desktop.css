@@ -149,3 +149,73 @@
 .account-browser-heading {display:grid;gap:3px;min-width:0;}
 .account-browser-heading small {color:var(--muted);font-weight:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .account-browser-actions {display:flex;flex-wrap:wrap;gap:4px;margin-inline-start:auto;}
+
+/* Keep the assigned address in the existing title row. The viewer keeps
+   its height, and the close button never participates in shrinking. */
+.account-desktop-pane > .desktop-email-header {
+  container-type: inline-size;
+  flex-wrap: nowrap;
+  min-width: 0;
+  gap: 8px;
+}
+.desktop-email-header .account-desktop-title { flex: 0 1 auto; max-width: 22%; }
+.desktop-email-header .account-browser-heading { display: flex; align-items: center; gap: 6px; }
+.desktop-email-header .account-browser-heading svg { flex: none; }
+.desktop-email-header .account-browser-heading small { max-width: 8em; }
+.desktop-email-header .account-browser-actions {
+  min-width: 0;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: nowrap;
+}
+.desktop-email-header .account-browser-actions button { flex: none; }
+.desktop-email-header .browser-assigned-email-bar {
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  margin: 0; margin-inline-end: auto;
+  min-width: 0;
+  height: 28px;
+  box-sizing: border-box;
+  gap: 7px;
+  border-radius: 14px;
+  padding: 0 3px 0 9px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.desktop-email-header .browser-assigned-email-info { flex-wrap: nowrap; gap: 4px; }
+.desktop-email-header .browser-assigned-email-value {
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: inherit;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+.desktop-email-header .browser-assigned-email-hint { font-size: 11px; }
+.desktop-email-header .browser-assigned-email-actions { flex: none; flex-wrap: nowrap; gap: 3px; }
+.desktop-email-header .browser-assigned-email-btn {
+  height: 22px;
+  min-height: 0;
+  font-size: inherit;
+  border-radius: 11px;
+  padding: 0 7px;
+  gap: 3px;
+}
+@container (width < 880px) {
+  .desktop-email-header .account-browser-heading small,
+  .desktop-email-header:has(.account-browser-actions) .browser-assigned-email-label { display: none; }
+}
+@container (width < 710px) {
+  .desktop-email-header .browser-assigned-email-label,
+  .desktop-email-header .browser-assigned-email-btn span { display: none; }
+  .desktop-email-header .browser-assigned-email-btn { width: 23px; padding: 0; justify-content: center; }
+  .desktop-email-header .account-browser-actions { max-width: 20%; }
+}
+@container (width < 500px) {
+  .desktop-email-header .browser-assigned-email-hint { display: none; }
+}

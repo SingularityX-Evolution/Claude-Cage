@@ -16,10 +16,16 @@ import (
 )
 
 //go:embed linux-account-desktop.sh
-var linuxAccountDesktop string
+var linuxAccountLauncher string
+
+//go:embed desktop-isolation.sh
+var desktopIsolation string
+
+var linuxAccountDesktop = strings.Replace(linuxAccountLauncher, "# EMBED_DESKTOP_ISOLATION", desktopIsolation, 1)
 
 type desktopEntry struct {
 	Generation     int    `json:"generation,omitempty"`
+	AssignedEmail  string `json:"assignedEmail,omitempty"`
 	AccountID      string `json:"account_id,omitempty"`
 	ID             string `json:"id"`
 	Number         uint32 `json:"number"`
@@ -30,6 +36,13 @@ type desktopEntry struct {
 	AccountBound   bool   `json:"account_bound,omitempty"`
 	ProxyNodeID    string `json:"proxy_node_id,omitempty"`
 	BrowserOnly    bool   `json:"browser_only,omitempty"`
+}
+
+// Assignment belongs to the authorized registry account, which need not
+// share its ID with the desktop. Never infer it from a guest login.
+func (s *Server) desktopForContext(ctx context.Context, entry desktopEntry) desktopEntry {
+	entry.AssignedEmail = s.assignedMailboxForContext(ctx, entry.AccountID)
+	return entry
 }
 
 func (s *Server) accountDesktopsSupported() bool {
@@ -81,6 +94,20 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run := "/run/desktop-" + id
+	if action == "input" || action == "clipboard" || action == "vnc" || action == "vnc-credentials" || action == "resize" {
+		owner := list.controlOwner(id)
+		if owner == nil {
+			http.Error(w, errDesktopIsolation.Error(), http.StatusConflict)
+			return
+		}
+		ctx, release, err := s.admitDesktop(r.Context(), id, owner)
+		if err != nil {
+			http.Error(w, errDesktopIsolation.Error(), http.StatusConflict)
+			return
+		}
+		defer release()
+		r = r.WithContext(ctx)
+	}
 	switch action {
 	case "input":
 		// The private HOME is chosen from the authorized instance, never from
@@ -99,10 +126,23 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		// A session with a settings manager renders at the density its viewer
 		// names. One started by an earlier version keeps 96 DPI: its viewer
 		// sizes the display in CSS pixels.
-		b, err := s.guest(ctx, "systemctl is-active --quiet desktop-"+id+".service && cat "+run+`/password && { if test -S "$HOME/.local/share/desktop-profiles/`+id+`/home/.cache/cage-input/input.sock"; then printf 1; else printf 0; fi; } && if test -f `+run+`/xsettings.pid; then printf ' %s' "$(cat `+run+`/base-display-scale 2>/dev/null)"; fi`)
+		b, err := s.guest(ctx, desktopGuard(ctx)+"systemctl is-active --quiet desktop-"+id+".service && cat "+run+`/password && { if test -S "$HOME/.local/share/desktop-profiles/`+id+`/home/.cache/cage-input/input.sock"; then printf 1; else printf 0; fi; } && if test -f `+run+`/xsettings.pid; then printf ' %s' "$(cat `+run+`/base-display-scale 2>/dev/null)"; fi`)
 		reply, ok := accountDesktopCredentials(b)
 		if err != nil || !ok {
 			http.Error(w, "此 Desktop 尚未启动", 409)
+			return
+		}
+		permit, _ := ctx.Value(desktopPermitKey{}).(*desktopAttempt)
+		if permit != nil && permit.link != nil {
+			reply["isolation_verified"] = true
+			if email := s.assignedMailboxForContext(ctx, permit.owner); email != "" {
+				reply["assignedEmail"] = email
+			}
+		}
+		// The attempt may have been superseded during SSH or mailbox lookup.
+		// Its cancellation callback on ctx can still be waiting to run.
+		if ctx.Err() != nil || (permit != nil && permit.life.Err() != nil) {
+			http.Error(w, errDesktopIsolation.Error(), http.StatusConflict)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -111,7 +151,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 	case "resize":
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
-		output, err := s.guestQuick(ctx, accountDesktopResizeScript(id, size.Width, size.Height, scale))
+		output, err := s.guestQuick(ctx, desktopGuard(ctx)+accountDesktopResizeScript(id, size.Width, size.Height, scale))
 		if err != nil {
 			http.Error(w, "Desktop 画面尺寸未能调整", 502)
 			return
@@ -119,7 +159,23 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		displayResizeReply(w, size, scale, output)
 		return
 	}
-	s.launchRequest(w, r, "desktop-instance-"+action, func() error {
+	var attempt *desktopAttempt
+	scope := jobScope{admit: func() { attempt = s.desktopAccess.begin(id) }}
+	if action != "stop" {
+		scope.success = func() { s.desktopAccess.publish(attempt) }
+	}
+	if scoped {
+		if employee.binding == nil || employee.lifetime == nil {
+			employeeDenied(w)
+			return
+		}
+		scope.session, scope.binding = employee.lifetime, employee.binding
+	}
+	job, err := s.submitScopedJob(requestInitiator(r), "desktop-instance-"+action, id, func() error {
+		ctx := s.operationContext()
+		if scoped && (employee.binding.refresh == nil || !employee.binding.refresh(ctx)) {
+			return context.Canceled
+		}
 		// Reload inside the job's operation lock. A draft can be removed or
 		// its dedicated-network selection can change between admission and execution.
 		s.claudeAccounts.mu.Lock()
@@ -128,7 +184,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			s.claudeAccounts.mu.Unlock()
 			return err
 		}
-		if scoped && (employee.lifetime.Err() != nil || !employee.ownsDesktop(&current, id)) {
+		if scoped && !employee.desktopAuthorized(&current, id) {
 			s.claudeAccounts.mu.Unlock()
 			return errors.New("Desktop 归属已变化，请刷新列表")
 		}
@@ -159,7 +215,12 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		if selected == nil && current.PendingDesktop != id {
 			return errors.New("Desktop 归属已变化，请刷新列表")
 		}
-		ctx := s.operationContext()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if action != "stop" && owner.Source == "managed" && owner.ProxyNodeID == "" {
+			return errDesktopIsolation
+		}
 		if browser {
 			page := ""
 			if action == "browser-ip" {
@@ -167,10 +228,11 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			} else if action == "browser-claude" {
 				page = accountBrowserClaudePage
 			}
-			return s.openAccountBrowserPage(ctx, owner, page)
+			return s.runDesktopAttempt(ctx, attempt, owner, "browser", &page)
 		}
-		return s.changeAccountDesktop(ctx, id, owner, action)
-	})
+		return s.runDesktopAttempt(ctx, attempt, owner, action, nil)
+	}, scope)
+	jobReply(w, job, err)
 }
 
 // accountDesktopCredentials reads the password, whether native input is
@@ -205,6 +267,61 @@ case $display in ''|*[!0-9]*) exit 1 ;; esac
 }
 
 func (s *Server) changeAccountDesktop(parent context.Context, instance string, account claudeAccount, action string) error {
+	return s.directDesktopAction(parent, instance, account, action, nil)
+}
+
+// Non-job launchers (mail, terminal, maintenance) hold the operation lock
+// already. Keep the permit closed through the final browser navigation.
+func (s *Server) directDesktopAction(ctx context.Context, id string, account claudeAccount, action string, page *string) error {
+	// Admission may race another operation which already holds s.op.
+	// Never let it overwrite a queued attempt for the same instance.
+	s.jobs.mu.Lock()
+	if job := s.jobs.state; job.Running && job.Target == id && strings.HasPrefix(job.Kind, "desktop-instance-") {
+		s.jobs.mu.Unlock()
+		return errJobBusy
+	}
+	attempt := s.desktopAccess.begin(id)
+	s.jobs.mu.Unlock()
+	if err := s.runDesktopAttempt(ctx, attempt, account, action, page); err != nil {
+		return err
+	}
+	if action == "start" || action == "browser" {
+		s.desktopAccess.publish(attempt)
+	}
+	return nil
+}
+
+func (s *Server) runDesktopAttempt(ctx context.Context, attempt *desktopAttempt, account claudeAccount, action string, page *string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err := s.executeDesktopAction(ctx, attempt.id, account, action); err != nil {
+		return err
+	}
+	if action != "start" && action != "browser" {
+		return ctx.Err()
+	}
+	if requiresDesktopIsolation(&account) {
+		attempt.owner, attempt.node, attempt.persistent = account.ID, account.ProxyNodeID, account.BrowserProfile
+		attempt.link = s.desktopLink(account.ID, account.ProxyNodeID)
+		gen, err := s.attestDesktop(ctx, attempt)
+		if err != nil {
+			return err
+		}
+		attempt.generation = gen
+	}
+	if page != nil {
+		if attempt.link == nil || !attempt.persistent {
+			return errDesktopIsolation
+		}
+		if err := s.sendAccountBrowser(context.WithValue(ctx, desktopPermitKey{}, attempt), account, *page); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (s *Server) executeDesktopAction(parent context.Context, instance string, account claudeAccount, action string) error {
 	if action == "start" || action == "browser" {
 		if err := s.resolveAccountEnvironment(&account, false); err != nil {
 			return err
@@ -291,7 +408,15 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	if account.BrowserProfile {
 		profile = "persistent"
 	}
-	command := fmt.Sprintf("exec env %s/bin/bash -c %s -- %s %s %s %s %s", envPrefix, shellescape.Quote(linuxAccountDesktop), instance, code, scope, profile, action)
+	relay := 0
+	if starting && account.ProxyNodeID != "" {
+		link := s.desktopLink(account.ID, account.ProxyNodeID)
+		if link == nil {
+			return errDesktopIsolation
+		}
+		relay = link.pid
+	}
+	command := fmt.Sprintf("exec env %s/bin/bash -c %s -- %s %s %s %s %s %d", envPrefix, shellescape.Quote(linuxAccountDesktop), instance, code, scope, profile, action, relay)
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
 	cmd.Stdin = bytes.NewReader(key)
 	output, err := cmd.CombinedOutput()

@@ -119,3 +119,64 @@ func TestMailRevokeBeforeCursorCommit(t *testing.T) {
 		})
 	}
 }
+
+type deniedEventPage struct {
+	*grantStream
+	calls      int
+	persistent bool
+}
+
+func (g *deniedEventPage) MailboxEvents(ctx context.Context, recipient string, after int64, limit int, wait time.Duration) (mailEventPage, error) {
+	g.calls++
+	if g.persistent || ctx.Value(mailGrantKey{}) != "renewed" {
+		return mailEventPage{}, statusError(403)
+	}
+	return g.grantStream.MailboxEvents(ctx, recipient, after, limit, wait)
+}
+
+func TestMailEventPageGrantRefresh(t *testing.T) {
+	const recipient, subject = "user@example.com", "staff@example.com"
+	for _, mode := range []string{"list", "wait", "persistent", "unchanged", "revoked"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			e := &bindingEpoch{Context: ctx, cancel: cancel, mailbox: recipient, subject: subject, revision: "1", grant: "expired"}
+			refreshes := 0
+			e.refresh = func(context.Context) bool {
+				refreshes++
+				if mode == "revoked" {
+					e.revoke()
+					return false
+				}
+				if mode != "unchanged" {
+					e.grant = "renewed"
+				}
+				return true
+			}
+			g := &deniedEventPage{grantStream: &grantStream{data: [][]byte{rawTestOriginal(recipient, "one")}}, persistent: mode == "persistent"}
+			s := newMailAccountStream(dir, ssoTestAccountA, recipient, g, newMailMessageStore(dir))
+			s.epoch, s.life = e, e
+			s.setSSOEmail(subject)
+			var wait time.Duration
+			if mode == "wait" {
+				wait = time.Second
+			}
+			_, err := s.syncOnce(t.Context(), wait)
+			want := 2
+			if mode == "revoked" || mode == "unchanged" {
+				want = 1
+			}
+			if g.calls != want || refreshes != 1 {
+				t.Fatalf("requests=%d refreshes=%d", g.calls, refreshes)
+			}
+			if mode == "list" || mode == "wait" {
+				if err != nil || s.lastSeq != 1 || s.status != "connected" || len(g.grantLog) != 1 || g.grantLog[0] != "renewed" {
+					t.Fatal("did not recover in the same sync")
+				}
+			} else if err == nil || s.lastSeq != 0 || s.lastSyncAt != 0 || len(g.grantLog) != 0 || s.status != "retrying" {
+				t.Fatal("authorization failure advanced the stream")
+			}
+		})
+	}
+}

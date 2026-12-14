@@ -56,6 +56,7 @@ type Server struct {
 	shellLoginWatch                                  shellLoginWatchState
 	desktopCatalogRevision                           atomic.Uint64
 	desktopLoginWatch                                desktopWatchState
+	desktopAccess                                    desktopAccess
 	desktopAction                                    func(context.Context, string, claudeAccount, string) error
 	claudeDesktopHooks                               *claudeDesktopTestHooks
 	desktopViews                                     displayViewDemand
@@ -632,6 +633,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/desktop-instances/restore-default", s.restoreDefaultDesktop)
 	employeeRoute("DELETE /api/desktop-instances/{id}", s.ssoDesktop(s.deleteAccountDesktop))
 	employeeRoute("POST /api/desktop-instances/{id}/metadata", s.ssoDesktop(s.updateAccountDesktopMetadata))
+	employeeRoute("GET /api/desktop-instances/{id}/jobs/{job}", s.ssoDesktop(s.accountDesktopJob))
 	employeeRoute("GET /api/desktop-instances/{id}/{action}", s.ssoDesktop(s.accountDesktop))
 	employeeRoute("POST /api/desktop-instances/{id}/{action}", s.ssoDesktop(s.accountDesktop))
 	mux.HandleFunc("GET /api/desktop-apps/{plugin}/{app}/{action}", s.desktopApp)

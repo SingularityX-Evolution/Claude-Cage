@@ -12,7 +12,10 @@ import {
 } from "lucide-react";
 import RFB from "../.generated/novnc/core/rfb.js";
 import { InlineSelect } from "./inline-select";
-import { api, native, nativeAvailable } from "./api";
+import { api, native, nativeAvailable, runDesktopJob, writeClipboard } from "./api";
+import { copyAssignedEmail, pasteAssignedEmail as fillAssignedEmail, resolveAccountAssignedEmail } from "./assigned-email.mjs";
+import { AssignedEmailBanner } from "./pane-headers.jsx";
+import "./claude-desktop.css";
 import { AccountIconNumber } from "./agent-icon";
 import { BrowserUploads } from "./browser-uploads";
 import { ProjectDialog } from "./project-dialog";
@@ -105,6 +108,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   const [catalog, setCatalog] = useState(null);
   const [panes, setPanes] = useState([]);
   const [pending, setPending] = useState("");
+  const [failed, setFailed] = useState({});
   const lock = useRef(false);
   const generation = useRef(0);
   const panesRef = useRef(panes);
@@ -172,16 +176,12 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
       if (action === "start" && account.id === "default") {
         setPanes([]); onShow(); return true;
       }
-      if (action === "start" && panesRef.current.some(p => p.id === account.id) && account.running && !account.browser_only) {
+      if (action === "start" && panesRef.current.some(p => p.id === account.id) && !failed[account.id] && account.running && !account.browser_only) {
         onShow(); focus(account.id); return true;
       }
       if (action !== "focus") {
-        let job = await api(entry(account.id) + "/" + action, {});
-        while (job.running) {
-          await new Promise((resolve) => setTimeout(resolve, 500));
-          job = await api("/agent/jobs/" + job.id);
-        }
-        if (job.error || job.canceled) throw new Error(translate(job.error || "操作已取消"));
+        await runDesktopJob(account.id, action);
+        setFailed(old => ({ ...old, [account.id]: null }));
       }
       if (action !== "stop") {
         setPanes((old) => {
@@ -199,6 +199,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
       if (action !== "stop") focus(account.id);
       return true;
     } catch (e) {
+      setFailed(old => ({ ...old, [account.id]: { action, error: e.message } }));
       notify(e.message);
     } finally {
       lock.current = false;
@@ -273,6 +274,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
     catalog,
     panes,
     pending,
+    failed,
     act,
     rename,
     restoreDefault,
@@ -605,8 +607,13 @@ export function DesktopPane({
   const clipboardRef = useRef(null);
   const clipboardReady = useRef(false);
   const screenVisible = visible && windowVisible;
+  const [connected, setConnected] = useState(false);
+  const [verified, setVerified] = useState(null);
+  const [emailError, setEmailError] = useState("");
+  const email = resolveAccountAssignedEmail(account) || verified?.email || "";
+  const verifiedConnection = () => verified?.active && verified.client === rfb.current && verified.email === email;
   const clipboardState = desktopClipboardState({
-    ready,
+    ready: ready && connected && (!email || verifiedConnection()),
     focused,
     visible,
     windowVisible,
@@ -615,13 +622,44 @@ export function DesktopPane({
   const clipboardVisibleRef = useRef(clipboardState.pollingVisible);
   clipboardVisibleRef.current = clipboardState.pollingVisible;
   const current = useRef({ visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback });
-  current.current = { visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback };
+  current.current = { visible: screenVisible && focused, ready, keyboard, systemClipboard, onStatus, onFallback };
   const [message, setMessage] = useState("");
   const [sizeError, setSizeError] = useState(false);
-  const [connected, setConnected] = useState(false);
   const [attempt, retry] = useState(0);
   const failures = useRef(0);
   const sizingRef = useRef(null);
+  // Capture the verified RFB instance. A host clipboard write may finish
+  // after the user has switched desktops or the connection has been lost.
+  const liveTarget = () => current.current.ready && connected && current.current.visible && verifiedConnection();
+  const copyEmail = async () => {
+    setEmailError("");
+    const sync = liveTarget();
+    const result = await copyAssignedEmail({
+      email, writeHost: writeClipboard,
+      syncGuestClipboard: sync ? async text => liveTarget() && (await verified.client.clipboardPasteFrom(text)) !== false : undefined,
+      focusRemote: () => { if (liveTarget()) verified.client.focus(); },
+    });
+    if (!result.hostCopied || (sync && !result.guestSynced)) {
+      setEmailError(tr("复制未完成，请重试"));
+      return false;
+    }
+    return true;
+  };
+  const fillEmail = async () => {
+    if (!liveTarget()) return false;
+    setEmailError("");
+    const ok = await fillAssignedEmail({
+      email, writeHost: writeClipboard,
+      pasteNative: async text => {
+        if (!liveTarget()) return false;
+        verified.client.focus();
+        // cagePasteText queues clipboardPasteFrom and fenced X11 Ctrl+V.
+        return (await verified.client.cagePasteText(text)) !== false;
+      },
+    });
+    if (!ok) setEmailError(tr("粘贴未完成，请先点击页面中的邮箱输入框后重试"));
+    return ok;
+  };
   useEffect(() => {
     if (!focused) input.current?.deactivate();
   }, [focused]);
@@ -672,13 +710,20 @@ export function DesktopPane({
       sizing,
       reconnectTimer;
     const valid = () => live && current.current.visible;
-    setConnected(false);
+    let target;
+    const disconnect = () => {
+      if (target) target.active = false;
+      setVerified(null);
+      setConnected(false);
+    };
+    disconnect();
+    setEmailError("");
     setMessage("正在连接…");
     setSizeError(false);
     const path = instancePath;
     const scheduleRetry = (text) => {
       if (!live) return;
-      setConnected(false);
+      disconnect();
       setMessage(text);
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(
@@ -692,7 +737,7 @@ export function DesktopPane({
       sizingRef.current = null;
     };
     api(path + "/vnc-credentials")
-      .then(({ password, native_input, display_scale, dynamic_scale }) => {
+      .then(({ password, native_input, display_scale, dynamic_scale, isolation_verified, assignedEmail }) => {
         if (!live) return;
         client = new RFB(container, runtimeSocketURL(path + "/vnc"), {
           credentials: { password },
@@ -711,6 +756,10 @@ export function DesktopPane({
         client.addEventListener("connect", () => {
           if (!live) return;
           failures.current = 0;
+          if (isolation_verified === true && assignedEmail) {
+            target = { client, email: assignedEmail, active: true };
+            setVerified(target);
+          }
           setConnected(true);
           setMessage("");
           stopSizing();
@@ -814,10 +863,15 @@ export function DesktopPane({
         });
       })
       .catch((e) => {
+        if (e.status === 409 || e.status === 403 || e.status === 401) {
+          if (live) setMessage(e.message);
+          return;
+        }
         scheduleRetry(e.message || "画面连接失败");
       });
     return () => {
       live = false;
+      if (target) target.active = false;
       clearTimeout(reconnectTimer);
       stopSizing();
       input.current?.dispose();
@@ -838,10 +892,12 @@ export function DesktopPane({
       onFocusCapture={onFocus}
     >
       {showHeader && (
-        <header className={headerActions ? "account-browser-header" : undefined}>
+        <header className={email ? "desktop-email-header" : headerActions ? "account-browser-header" : undefined}>
           <strong className="account-desktop-title" title={title(account)}>
             {heading ?? <DesktopAccountLabel account={account} />}
           </strong>
+          {email && <AssignedEmailBanner key={email} email={email} ready={Boolean(liveTarget())}
+            busy={busy} onCopy={copyEmail} onPaste={fillEmail} />}
           {headerActions}
           <button disabled={busy} onClick={close}>
             {tr(closeLabel)}
@@ -849,7 +905,8 @@ export function DesktopPane({
         </header>
       )}
       <div className="account-desktop-screen" ref={box} />
-      {sizeError && !message && (
+      {emailError && !message && <div className="account-desktop-message" role="alert">{emailError}</div>}
+      {sizeError && !message && !emailError && (
         <div className="account-desktop-message" role="alert">
           {tr("画面尺寸未能同步，显示比例可能不准确。")}{" "}
           <button onClick={() => sizingRef.current?.retry()}>{tr("重试调整")}</button>
@@ -857,6 +914,7 @@ export function DesktopPane({
       )}
       {message && (
         <div className="account-desktop-message" role="status">
+          {emailError && <span role="alert">{emailError} </span>}
           {localizeBackendMessage(message, tr)}{" "}
           {message !== "正在连接…" && (
             <button onClick={() => retry(attempt + 1)}>{tr("重新连接")}</button>
@@ -967,6 +1025,15 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
           const route = a.proxy_node_id ? node?.name || tr("已绑定节点不可用") : tr("跟随环境出口");
           const blocked = Boolean(a.proxy_node_id && (!node || node.blocked_reason || node.relay_required));
           const run = Boolean(model.pending) || !ready || desktopUpdating;
+          const failure = model.failed[a.id];
+          if (model.pending === a.id || failure) {
+            return <section key={a.id} className="account-desktop-pane">
+              <div className="account-desktop-message" role={failure && !model.pending ? "alert" : "status"}>
+                {model.pending === a.id ? tr("正在处理…") :
+                  <>{failure.error} <button disabled={run} onClick={() => model.act(a, failure.action)}>{tr("重试")}</button></>}
+              </div>
+            </section>;
+          }
           return <DesktopPane
             key={a.id}
             account={a}

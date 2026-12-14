@@ -17,6 +17,10 @@ def callback_port(port):
 async def register_callback(reader, writer):
     try:
         port = int.from_bytes(await asyncio.wait_for(reader.readexactly(2), 2), "big")
+        if port == 0:
+            writer.write(b"P")
+            await writer.drain()
+            return
         if not callback_port(port):
             return
         # Registration is local IPC only. Require an existing listener in this netns.

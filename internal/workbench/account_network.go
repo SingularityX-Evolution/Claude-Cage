@@ -299,8 +299,8 @@ func (s *Server) ensureAccountNetwork(ctx context.Context, id, node string, desk
 				}
 				// A cached SSH channel alone does not prove that this guest
 				// has the callback relay and current cgroup rules.
-				route := "/run/account-routes/" + id + "/browser.sock"
-				if _, err := s.guest(ctx, "test -S "+route+" && test -S "+route+".callback && sudo -n ip netns exec net-"+id+" iptables -t raw -C OUTPUT -m cgroup --path cagebrowser.slice -d 127.0.0.0/8 -p tcp --syn ! --dport 15302 -j DROP"); err == nil {
+				probe := desktopIsolation + "\ndesktop_route " + id + " " + strconv.Itoa(old.pid)
+				if _, err := s.guest(ctx, probe); err == nil {
 					return nil
 				}
 				if ctx.Err() != nil {

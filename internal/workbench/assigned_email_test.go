@@ -121,3 +121,54 @@ func TestAssignedEmailUnloggedAccountAndRBACIsolation(t *testing.T) {
 		t.Fatalf("disabled realtime test account leaked assignedEmail %q", got)
 	}
 }
+
+func TestAssignedEmailDesktopIsolationBeforeLogin(t *testing.T) {
+	h := newSSOHarness(t)
+	list, err := h.server.loadClaudeAccounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const instance = "abcdefabcdefabcdefabcdef"
+	a := list.find(ssoTestAccountA)
+	a.DesktopInstanceID, a.Email, a.Status = instance, "", "signed_out"
+	if err := h.server.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	const subject = "alice@singularity-x.ai"
+	const own = "alice+claude@singularity-x.ai"
+	const foreign = "bob+claude@singularity-x.ai"
+	alice := h.loginAs("subject-alice", subject, "Alice")
+	bob := h.loginAs("subject-bob", "bob@singularity-x.ai", "Bob")
+	for _, path := range []string{"/api/desktops", "/api/desktop-instances"} {
+		res := h.request("GET", path, alice, "")
+		var catalog struct{ Accounts, Instances []desktopEntry }
+		if res.Code != 200 || json.Unmarshal([]byte(res.Body), &catalog) != nil || len(catalog.Instances) != 1 || len(catalog.Accounts) != 1 ||
+			catalog.Instances[0].ID != instance || catalog.Instances[0].AssignedEmail != own || catalog.Accounts[0].AssignedEmail != own || strings.Contains(res.Body, foreign) {
+			t.Fatal("incorrect desktop assignment")
+		}
+		if other := h.request("GET", path, bob, ""); other.Code != 200 || strings.Contains(other.Body, own) || !strings.Contains(other.Body, foreign) {
+			t.Fatal("cross-employee catalog")
+		}
+	}
+	for _, path := range []string{"/api/claude-account-browsers", "/api/desktop-instances", "/api/desktop-instances/" + instance + "/metadata"} {
+		body := `{"account_id":"` + ssoTestAccountA + `"}`
+		if strings.HasSuffix(path, "/metadata") {
+			body = `{"label":"Pilot"}`
+		}
+		res := h.request("POST", path, alice, body)
+		var entry desktopEntry
+		if res.Code != 200 || json.Unmarshal([]byte(res.Body), &entry) != nil || entry.ID != instance || entry.AssignedEmail != own {
+			t.Fatalf("missing assignment on %s: %d", path, res.Code)
+		}
+		if other := h.request("POST", path, bob, body); other.Code != 403 || strings.Contains(other.Body, own) {
+			t.Fatal("foreign mutation leaked assignment")
+		}
+	}
+	h.server.mailCtl.bindingResolver.(*fakeBindingResolver).set(subject, mailBindingResolution{SSOEmail: subject, Reason: "disabled"})
+	if h.request("POST", "/api/sso/refresh-binding", alice, "{}").Code != 200 {
+		t.Fatal("revocation failed")
+	}
+	if res := h.request("GET", "/api/desktop-instances", alice, ""); res.Code != 403 || strings.Contains(res.Body, own) || strings.Contains(res.Body, foreign) {
+		t.Fatal("inactive employee saw assignment")
+	}
+}

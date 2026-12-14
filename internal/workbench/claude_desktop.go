@@ -552,5 +552,5 @@ func (s *Server) streamDesktopSocket(w http.ResponseWriter, r *http.Request, soc
 }
 
 func (s *Server) streamDesktopCommand(w http.ResponseWriter, r *http.Request, command string) {
-	s.streamVNCOverSSH(w, r, "-T", s.sshTarget(), "--", command)
+	s.streamVNCOverSSH(w, r, "-T", s.sshTarget(), "--", desktopStreamGuard(r.Context())+command)
 }

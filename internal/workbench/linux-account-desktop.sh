@@ -101,21 +101,8 @@ else
 fi
 # Reuse a running unit only after checking the actual process and the
 # account relay. The same check gates a fresh launch before releasing the lock.
-desktop_isolated() {
-  [[ $scope == node-* ]] || return 0
-  local route=${scope#node-} pid
-  [[ $route =~ ^[0-9a-f]{24}$ ]] || return 1
-  pid=$(systemctl show --property=MainPID --value "$unit.service") || return 1
-  [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/ns/net -ef /run/netns/net-$route ]] || return 1
-  [[ $(systemctl show --property=Slice --value "$unit.service") == cagebrowser.slice ]] || return 1
-  grep -Fxq "0::/cagebrowser.slice/$unit.service" "/proc/$pid/cgroup" || return 1
-  [[ -S /run/account-routes/$route/browser.sock && -S /run/account-routes/$route/browser.sock.callback ]] || return 1
-  if [[ $profile == persistent ]]; then
-    [[ -S $runtime/account-browser.sock ]] || return 1
-    grep -Fzxq "ACCOUNT_BROWSER_ROUTE=$route" "/proc/$pid/environ" || return 1
-  fi
-  sudo -n ip netns exec "net-$route" iptables -t raw -C OUTPUT -m cgroup --path cagebrowser.slice -d 127.0.0.0/8 -p tcp --syn ! --dport 15302 -j DROP
-}
+relay_pid=${6:-}
+# EMBED_DESKTOP_ISOLATION
 if systemctl is-active --quiet "$unit.service"; then
   if desktop_isolated && [[ $action != start || ! -f "$runtime/browser-only" ]]; then exit 0; fi
   # Stop only this transient unit. Keep the existing profile and keyring.

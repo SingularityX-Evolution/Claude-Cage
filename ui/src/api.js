@@ -15,6 +15,10 @@ async function responseError(response, path, method = "GET") {
   // Plugin page calls answer with a JSON-RPC error code and message.
   try {
     const value = JSON.parse(body);
+    if (response.status === 403 && value?.code === "claude_account_not_activated") {
+      error.code = value.code;
+      window.dispatchEvent(new Event("cage-sso-inactive"));
+    }
     if (Number.isInteger(value?.code)) { error.code = value.code; error.detail = typeof value.message === "string" ? value.message : ""; }
   } catch { /* Most errors are plain text. */ }
   error.recovery = response.headers.get("X-Cage-Recovery") || "";
@@ -62,12 +66,11 @@ export async function api(path, body, method, headers = {}, { signal } = {}) {
   let response = await send();
   // Authentication fails before a handler runs, so retrying this rejected
   // request once does not repeat an accepted mutation.
-  if (response.status === 401 && response.headers.get("X-Cage-SSO") === "required") {
-    window.dispatchEvent(new Event("cage-sso-required"));
-  } else if (response.status === 401 && path !== "/session" && nativeAvailable()) {
+  if (response.status === 401 && response.headers.get("X-Cage-SSO") !== "required" && path !== "/session" && nativeAvailable()) {
     await renewSession();
     response = await send();
   }
+  if (response.status === 401 && path !== "/sso/status") window.dispatchEvent?.(new Event("cage-sso-required"));
   if (response.status === 423 && !path.startsWith("/client/")) window.dispatchEvent(new Event("cage-account-locked"));
   if (!response.ok) throw await responseError(response, path, options.method);
   let value;
@@ -80,6 +83,23 @@ export async function api(path, body, method, headers = {}, { signal } = {}) {
   if (path !== "/session" && !path.startsWith("/agent/native") && (!path.startsWith("/client/") || isProjectSharesPath(path))) assertConnection(connection);
   return value;
 }
+// A successful POST only admits a job. Never follow the global current
+// job, a replacement job, or an incomplete response into a desktop.
+export async function runDesktopJob(instance, action, signal) {
+  const path = "/desktop-instances/" + encodeURIComponent(instance);
+  let job = await api(path + "/" + action, {}, "POST", {}, { signal });
+  const id = job?.id;
+  for (;;) {
+    if (!id || job?.id !== id || job.target !== instance || job.kind !== "desktop-instance-" + action ||
+        typeof job.running !== "boolean") throw new Error(translate("操作已被其他任务替代，请查看当前状态"));
+    if (job.error || job.canceled) throw new Error(translate(job.error || "操作已取消"));
+    if (!job.running) return job;
+    await new Promise(resolve => setTimeout(resolve, 500));
+    signal?.throwIfAborted();
+    job = await api(path + "/jobs/" + encodeURIComponent(id), undefined, "GET", {}, { signal });
+  }
+}
+
 export async function uploadFile(path, file, { signal, onProgress } = {}) {
   const headers = connectionHeaders(path);
   const connection = getClientContext().connection_id;

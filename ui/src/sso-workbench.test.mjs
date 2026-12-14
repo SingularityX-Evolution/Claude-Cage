@@ -42,6 +42,8 @@ test("employee sign-in pins initial HTTP and desktop WebSocket requests to the l
   await vite.ssrLoadModule("/src/employee-workbench.jsx");
 
   let status = null;
+  const job = { id: "job-1", kind: "desktop-instance-browser", target: "assigned" };
+  let outcome = { error: "migration failed" };
   const requests = [];
   t.mock.method(globalThis, "fetch", async (path, { headers }) => {
     if (path === "/api/sso/status") {
@@ -54,7 +56,8 @@ test("employee sign-in pins initial HTTP and desktop WebSocket requests to the l
       case "/api/mail": return Response.json({ accounts: [] });
       case "/api/claude-accounts": return Response.json({ accounts: [{ id: "assigned", label: "Assigned", environment: { timezone: "Europe/Paris", language: "fr-FR", proxy_mode: "node", proxy_url: "hidden.invalid" } }] });
       case "/api/claude-account-browsers": return Response.json({ id: "assigned" });
-      case "/api/desktop-instances/assigned/browser":
+      case "/api/desktop-instances/assigned/browser": return Response.json({ ...job, running: true });
+      case "/api/desktop-instances/assigned/jobs/job-1": return Response.json({ ...job, running: false, ...outcome });
       case "/api/desktop-instances/assigned/vnc-credentials": return Response.json({});
       default: throw new Error("unexpected request " + path);
     }
@@ -77,7 +80,21 @@ test("employee sign-in pins initial HTTP and desktop WebSocket requests to the l
   assert.match(element.textContent, /Europe\/Paris.*fr-FR.*Clash/);
   assert.doesNotMatch(element.textContent, /hidden\.invalid/);
   const openBrowser = [...element.querySelectorAll("button")].find(b => b.textContent === "打开账号浏览器");
+  const wait = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+  for (outcome of [{ error: "migration failed" }, { target: "other" }, { id: "replacement" }, { canceled: true }]) {
+    await act(() => openBrowser.click());
+    assert.match(element.textContent, /正在启动/);
+    assert.equal(sockets.length, 0);
+    await wait();
+    assert.ok(element.querySelector('[role="alert"]'));
+    assert.equal(openBrowser.disabled, false);
+    assert.ok(element.querySelector('[role="alert"] button'));
+    assert.equal(requests.some(([path]) => path.endsWith("/vnc-credentials")), false);
+  }
+  outcome = {};
   await act(() => openBrowser.click());
+  assert.equal(sockets.length, 0);
+  await wait();
   assert.ok(element.querySelector(".sso-employee"));
   assert.deepEqual(sockets, ["ws://localhost/api/desktop-instances/assigned/vnc?connection=local"]);
   assert.ok(requests.every(([, connection]) => connection === "local"));

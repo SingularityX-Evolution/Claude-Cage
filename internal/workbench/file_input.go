@@ -115,6 +115,7 @@ for sock in /run/desktop-*/files.sock; do
     *[!a-f0-9]*) continue ;;
   esac
   [ "${#id}" -eq 24 ] || continue
+  # DESKTOP_POLL_GATES
   astate=$(systemctl is-active "desktop-${id}.service" 2>/dev/null) || true
   if [ "$astate" = active ]; then
     sources+=("${id}:${sock}")
@@ -274,7 +275,27 @@ func (s *Server) pollAllDesktopFiles(ctx context.Context) (map[string]any, error
 	if err != nil {
 		return nil, err
 	}
+	// The broker scan also discovers plugin sockets. Skip blocked account
+	// instances and recheck each admitted generation in the guest.
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		return nil, err
+	}
+	var gates strings.Builder
+	for _, entry := range list.desktopEntriesForPoll() {
+		permit, gateErr := s.desktopPermit(ctx, entry, list.controlOwner(entry))
+		if gateErr != nil {
+			fmt.Fprintf(&gates, "    %s) continue ;;\n", entry)
+			continue
+		}
+		if guard := permit.guard(); guard != "" {
+			fmt.Fprintf(&gates, "    %s) ( %s ) || continue ;;\n", entry, guard)
+		}
+	}
 	script := desktopFilesPollAllScript(asWorkUser)
+	if gates.Len() > 0 {
+		script = strings.Replace(script, "# DESKTOP_POLL_GATES", "case \"$id\" in\n"+gates.String()+"  esac", 1)
+	}
 	var stderr fileControlStderr
 	var data []byte
 	var readErr error
@@ -339,11 +360,17 @@ func (s *Server) guestFilesForDesktop(ctx context.Context, desktopID, target, me
 	if target == "terminal" {
 		script = asWorkUser + "/usr/local/libexec/desktop-files --save-file " + shellescape.Quote(name)
 	} else {
+		call, release, err := s.admitDesktopTransfer(ctx, desktopID)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		ctx = call
 		sock, sockErr := desktopFileSocket(desktopID)
 		if sockErr != nil {
 			return nil, sockErr
 		}
-		script = asWorkUser + "curl --silent --show-error --max-time 1800 --write-out '\\nCAGE_FILE_HTTP:%{http_code}' --unix-socket " + shellescape.Quote(sock) + " -X " + method
+		script = desktopGuard(ctx) + asWorkUser + "curl --silent --show-error --max-time 1800 --write-out '\\nCAGE_FILE_HTTP:%{http_code}' --unix-socket " + shellescape.Quote(sock) + " -X " + method
 		if body != nil {
 			script += " --upload-file -"
 		}
@@ -682,4 +709,17 @@ func (s *Server) fileInputUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	jsonReply(w, result)
+}
+
+func (list *claudeAccountList) desktopEntriesForPoll() []string {
+	var ids []string
+	for _, a := range list.Accounts {
+		if validClaudeID(a.DesktopInstanceID) {
+			ids = append(ids, a.DesktopInstanceID)
+		}
+	}
+	if validClaudeID(list.PendingDesktop) {
+		ids = append(ids, list.PendingDesktop)
+	}
+	return ids
 }

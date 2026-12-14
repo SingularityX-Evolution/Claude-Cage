@@ -109,11 +109,13 @@ export function AssignedEmailBanner({ email, ready = true, busy = false, onCopy,
   };
   const handleCopy = async () => {
     if (!onCopy) return;
+    setFeedback("");
     const ok = await onCopy(email);
     if (ok !== false) flash("copied");
   };
   const handlePaste = async () => {
     if (!onPaste) return;
+    setFeedback("");
     const ok = await onPaste(email);
     if (ok !== false) flash("pasted");
   };
@@ -121,7 +123,7 @@ export function AssignedEmailBanner({ email, ready = true, busy = false, onCopy,
     <div className="browser-assigned-email-bar" role="region" aria-label={tr("分配登录邮箱")}>
       <div className="browser-assigned-email-info">
         <span className="browser-assigned-email-label">{tr("分配登录邮箱")}：</span>
-        <code className="browser-assigned-email-value" dir="ltr">{email}</code>
+        <code className="browser-assigned-email-value" title={email} dir="ltr">{email}</code>
         <span className="browser-assigned-email-hint">{tr("仅限使用此邮箱登录")}</span>
       </div>
       <div className="browser-assigned-email-actions">
@@ -129,6 +131,8 @@ export function AssignedEmailBanner({ email, ready = true, busy = false, onCopy,
           type="button"
           className={`browser-assigned-email-btn${feedback === "copied" ? " is-done" : ""}`}
           disabled={busy}
+          aria-label={tr("复制邮箱")}
+          title={tr("复制邮箱")}
           onClick={handleCopy}
         >
           {feedback === "copied" ? <Check size={13} /> : <Copy size={13} />}
@@ -138,6 +142,7 @@ export function AssignedEmailBanner({ email, ready = true, busy = false, onCopy,
           type="button"
           className={`browser-assigned-email-btn is-primary${feedback === "pasted" ? " is-done" : ""}`}
           disabled={!ready || busy}
+          aria-label={tr("填入输入框")}
           title={tr("请先点击页面中的邮箱输入框，再点此按钮粘贴")}
           onClick={handlePaste}
         >

@@ -74,7 +74,23 @@ export function useMail(visible) {
   return { state, error, busy, load, openLink, syncNow };
 }
 
-export function MailPanel({ visible = true, onStatus, onOpenTab, onOpenDesktop }) {
+// Unmount the entire reader on explicit revocation. This drops the list,
+// selection and HTML together and invalidates outstanding detail requests.
+export function MailPanel(props) {
+  const [revoked, setRevoked] = useState(false);
+  useEffect(() => {
+    const clear = () => setRevoked(true);
+    window.addEventListener("cage-sso-inactive", clear);
+    window.addEventListener("cage-sso-required", clear);
+    return () => {
+      window.removeEventListener("cage-sso-inactive", clear);
+      window.removeEventListener("cage-sso-required", clear);
+    };
+  }, []);
+  return revoked ? null : <MailReader {...props} />;
+}
+
+function MailReader({ visible = true, onStatus, onOpenTab, onOpenDesktop }) {
   const tr = useTranslation();
   const language = activeInterfaceLanguage();
   const { state, error, busy, load, openLink, syncNow } = useMail(visible);

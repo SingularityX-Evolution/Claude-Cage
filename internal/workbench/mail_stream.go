@@ -180,22 +180,39 @@ func (s *mailAccountStream) requestContext(ctx context.Context) (context.Context
 	return ctx, nil
 }
 
+// Pages and originals share the same single retry budget. refresh resolves
+// under the subject slot and rejects replacement epochs, even for the same
+// mailbox. Never replay a rejected grant or move a cursor on failed renewal.
+func withMailGrant[T any](s *mailAccountStream, ctx context.Context, request func(context.Context) (T, error)) (T, error) {
+	var zero T
+	call, err := s.requestContext(ctx)
+	if err != nil {
+		return zero, err
+	}
+	result, err := request(call)
+	if !mailAuthorizationFailure(err) || s.epoch == nil || s.epoch.refresh == nil || !s.epoch.refresh(ctx) {
+		return result, err
+	}
+	retry, checkErr := s.requestContext(ctx)
+	if checkErr != nil {
+		return zero, checkErr
+	}
+	if retry.Value(mailGrantKey{}) == call.Value(mailGrantKey{}) {
+		return zero, err
+	}
+	return request(retry)
+}
+
 func (s *mailAccountStream) fetchOriginal(ctx context.Context, id string) (mailOriginal, error) {
-	for attempt := 0; ; attempt++ {
-		call, err := s.requestContext(ctx)
-		if err != nil {
-			return mailOriginal{}, err
-		}
+	return withMailGrant(s, ctx, func(call context.Context) (mailOriginal, error) {
 		call, cancel := context.WithTimeout(call, mailSyncRequestTimeout)
+		defer cancel()
 		orig, err := s.service.MailboxOriginal(call, s.recipient, id)
 		if err == nil {
 			err = call.Err()
 		}
-		cancel()
-		if attempt != 0 || !mailAuthorizationFailure(err) || s.epoch == nil || s.epoch.refresh == nil || !s.epoch.refresh(ctx) {
-			return orig, err
-		}
-	}
+		return orig, err
+	})
 }
 
 // Publish one event (or an empty page) under the revocation barrier.
@@ -270,11 +287,9 @@ func (s *mailAccountStream) syncOnce(ctx context.Context, wait time.Duration) (h
 	s.mu.Unlock()
 
 	ctx = withMailWatchSSOEmail(ctx, ssoEmail)
-	callCtx, err := s.requestContext(ctx)
-	if err != nil {
-		return false, err
-	}
-	page, err := s.service.MailboxEvents(callCtx, s.recipient, afterSeq, mailStreamBatchLimit, wait)
+	page, err := withMailGrant(s, ctx, func(call context.Context) (mailEventPage, error) {
+		return s.service.MailboxEvents(call, s.recipient, afterSeq, mailStreamBatchLimit, wait)
+	})
 	if err != nil {
 		notice, permanent := classifyStreamSyncError(err)
 		s.mu.Lock()

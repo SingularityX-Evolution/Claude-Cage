@@ -190,9 +190,12 @@ export function SSOGate({ children }) {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState("");
 
+  const revision = useRef(0);
   const load = useCallback(async () => {
+    const current = ++revision.current;
     try {
       const value = await api("/sso/status");
+      if (current !== revision.current) return;
       if (typeof value?.enabled === "boolean") {
         setStatus(value);
         setLoadError(false);
@@ -206,10 +209,12 @@ export function SSOGate({ children }) {
   }, []);
 
   const refreshBinding = useCallback(async () => {
+    const current = ++revision.current;
     setRefreshing(true);
     setRefreshError("");
     try {
       const value = await api("/sso/refresh-binding", {});
+      if (current !== revision.current) return;
       if (typeof value?.enabled === "boolean") {
         setStatus(value);
         setLoadError(false);
@@ -228,11 +233,22 @@ export function SSOGate({ children }) {
 
   useEffect(() => {
     if (!status?.authenticated) return;
-    window.addEventListener("cage-sso-required", load);
+    const inactive = () => {
+      ++revision.current;
+      setStatus(previous => ({ ...previous, employee: { ...previous.employee, accounts: [] },
+        claudeActivation: { activated: false, status: "disabled" } }));
+    };
+    const signedOut = () => {
+      setStatus({ enabled: true, authenticated: false });
+      void load();
+    };
+    window.addEventListener("cage-sso-inactive", inactive);
+    window.addEventListener("cage-sso-required", signedOut);
     const timer = setTimeout(load, Math.max(0, (status.employee.expires_at + 1) * 1000 - Date.now()));
     return () => {
       clearTimeout(timer);
-      window.removeEventListener("cage-sso-required", load);
+      window.removeEventListener("cage-sso-required", signedOut);
+      window.removeEventListener("cage-sso-inactive", inactive);
     };
   }, [status, load]);
 

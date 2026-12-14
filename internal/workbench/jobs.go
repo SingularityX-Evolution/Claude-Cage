@@ -74,6 +74,18 @@ func (m *jobManager) submitWithInitiator(operation sync.Locker, kind, initiator 
 }
 
 func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, target, initiator string, pauseVersion uint64, prepare func() error, afterSuccess func() error, run func() error) (Job, error) {
+	return m.submitScoped(operation, kind, target, initiator, pauseVersion, prepare, afterSuccess, run, jobScope{})
+}
+
+// A request ends at admission. The employee's session and binding outlive
+// that request, but must still be able to cancel queued and executing work.
+type jobScope struct {
+	session, binding context.Context
+	admit            func()
+	success          func()
+}
+
+func (m *jobManager) submitScoped(operation sync.Locker, kind, target, initiator string, pauseVersion uint64, prepare func() error, afterSuccess func() error, run func() error, scope jobScope) (Job, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -103,7 +115,21 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 		}
 		m.cancel()
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	if scope.admit != nil {
+		scope.admit()
+	}
+	parent := scope.session
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	var stopBinding func() bool
+	if scope.binding != nil {
+		stopBinding = context.AfterFunc(scope.binding, cancel)
+		if scope.binding.Err() != nil {
+			cancel()
+		}
+	}
 	m.cancel = cancel
 	m.afterSuccess = afterSuccess
 	previous := m.state
@@ -152,7 +178,24 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 	go func() {
 		defer m.workers.Done()
 		defer cancel()
-		operation.Lock()
+		if stopBinding != nil {
+			defer stopBinding()
+		}
+		if lock, ok := operation.(interface{ TryLock() bool }); ok && scope.session != nil {
+			// Do not keep the job slot busy after revocation behind a long operation.
+			for !lock.TryLock() {
+				select {
+				case <-ctx.Done():
+					m.mu.Lock()
+					m.finishLocked(execution, ctx.Err())
+					m.mu.Unlock()
+					return
+				case <-time.After(25 * time.Millisecond):
+				}
+			}
+		} else {
+			operation.Lock()
+		}
 		defer operation.Unlock()
 		m.mu.Lock()
 		if m.state.ID != execution.id {
@@ -177,7 +220,13 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 		}()
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		if scope.binding != nil && scope.binding.Err() != nil {
+			cancel()
+		}
 		m.finishLocked(execution, err)
+		if scope.success != nil && m.state.ID == execution.id && m.state.Error == "" && !m.state.Canceled {
+			scope.success()
+		}
 	}()
 	return m.state, nil
 }
