@@ -3,6 +3,7 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -116,6 +118,8 @@ type mailEventPage struct {
 }
 
 type mailBindingResolution struct {
+	Grant       string `json:"binding_grant"`
+	Epoch       string `json:"binding_epoch"`
 	Activated   bool   `json:"activated"`
 	SSOEmail    string `json:"sso_email"`
 	ClaudeEmail string `json:"claude_email"`
@@ -129,6 +133,7 @@ type mailBindingResolver interface {
 	ResolveBinding(ctx context.Context, ssoEmail string) (mailBindingResolution, error)
 }
 
+type mailGrantKey struct{}
 type mailWatchSSOEmailKey struct{}
 
 func withMailWatchSSOEmail(ctx context.Context, email string) context.Context {
@@ -164,9 +169,10 @@ type mailOriginal struct {
 }
 
 type mailWatchClient struct {
-	baseURL string
-	token   string
-	http    *http.Client
+	resolverKey []byte
+	baseURL     string
+	token       string
+	http        *http.Client
 }
 
 func newMailWatchClient(config mailWatchConfig) *mailWatchClient {
@@ -261,7 +267,7 @@ func (c *mailWatchClient) ResolveBinding(ctx context.Context, ssoEmail string) (
 	}
 	res.SSOEmail = strings.ToLower(strings.TrimSpace(res.SSOEmail))
 	res.ClaudeEmail = strings.ToLower(strings.TrimSpace(res.ClaudeEmail))
-	if res.SSOEmail != "" && res.SSOEmail != email {
+	if res.SSOEmail != email || (res.Activated && strings.TrimSpace(res.Grant) == "") {
 		return mailBindingResolution{}, errors.New("Local Mail Watch 返回的 SSO 身份与请求不一致")
 	}
 	if !res.Activated || !validMailbox(res.ClaudeEmail) {
@@ -352,6 +358,9 @@ func (c *mailWatchClient) fetchOriginal(ctx context.Context, path string) (mailO
 	request.Header.Set("Accept", "message/rfc822, application/octet-stream")
 	if ssoEmail := mailWatchSSOEmail(ctx); ssoEmail != "" {
 		request.Header.Set("X-Cage-SSO-Email", ssoEmail)
+		if grant, ok := ctx.Value(mailGrantKey{}).(string); ok && grant != "" {
+			request.Header.Set("X-Cage-Binding-Grant", grant)
+		}
 	}
 	client := *c.http
 	client.Timeout = mailOriginalTimeout
@@ -430,8 +439,20 @@ func (c *mailWatchClient) requestWithTimeout(ctx context.Context, method, path s
 	}
 	request.Header.Set("Authorization", "Bearer "+c.token)
 	request.Header.Set("Accept", "application/json")
+	if strings.HasPrefix(path, "/v1/bindings/resolve?") {
+		if len(c.resolverKey) != 32 {
+			return nil, 0, errMailWatchRejected
+		}
+		stamp := strconv.FormatInt(time.Now().Unix(), 10) + "." + randomToken()
+		mac := hmac.New(sha256.New, c.resolverKey)
+		mac.Write([]byte("resolve-v1\n" + mailWatchSSOEmail(ctx) + "\n" + stamp))
+		request.Header.Set("X-Cage-Subject-Proof", stamp+"."+hex.EncodeToString(mac.Sum(nil)))
+	}
 	if ssoEmail := mailWatchSSOEmail(ctx); ssoEmail != "" {
 		request.Header.Set("X-Cage-SSO-Email", ssoEmail)
+		if grant, ok := ctx.Value(mailGrantKey{}).(string); ok && grant != "" {
+			request.Header.Set("X-Cage-Binding-Grant", grant)
+		}
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")

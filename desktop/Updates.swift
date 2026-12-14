@@ -12,16 +12,31 @@ let cageOfficialAppleTeamID = "WBR2J2NFHN"
 enum CageProfile {
     static var clientOnly: Bool { Bundle.main.object(forInfoDictionaryKey: "CageClientOnly") as? Bool == true }
     static var intelMacTest: Bool { Bundle.main.bundleIdentifier == cageUpdateBundleID + ".intel-macos-test" }
+    static func profileURL(_ name: String, home: URL) -> URL? {
+        guard name.range(of: #"\A[.]?[A-Za-z0-9_-][A-Za-z0-9_.-]*\z"#, options: .regularExpression) != nil,
+              !name.contains("..") else { return nil }
+        let root = home.resolvingSymlinksInPath().standardizedFileURL
+        let directory = root.appendingPathComponent(name, isDirectory: true)
+        let config = directory.appendingPathComponent("config.json")
+        for path in [directory, config] {
+            var info = stat()
+            if lstat(path.path, &info) == 0 {
+                guard (info.st_mode & S_IFMT) == (path == directory ? S_IFDIR : S_IFREG) else { return nil }
+            } else if errno != ENOENT { return nil }
+        }
+        guard directory.resolvingSymlinksInPath().deletingLastPathComponent().path == root.path else { return nil }
+        return config
+    }
+
     static func configURL() -> URL {
         if let path = ProcessInfo.processInfo.environment["CLAUDE_CAGE_CONFIG"], !path.isEmpty {
             return URL(fileURLWithPath: path).standardizedFileURL
         }
-        if let configured = (Bundle.main.object(forInfoDictionaryKey: "CageProfileDirectory") as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !configured.isEmpty {
-            let base = configured.hasPrefix("/")
-                ? URL(fileURLWithPath: configured)
-                : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(configured)
-            return base.appendingPathComponent("config.json").standardizedFileURL
+        if let configured = Bundle.main.object(forInfoDictionaryKey: "CageProfileDirectory") as? String, !configured.isEmpty {
+            guard let url = profileURL(configured, home: FileManager.default.homeDirectoryForCurrentUser) else {
+                fatalError("Invalid CageProfileDirectory")
+            }
+            return url
         }
         if intelMacTest {
             return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude-cage-intel-test/config.json")
@@ -37,6 +52,24 @@ enum CageProfile {
             return nil
         }
         return host
+    }
+
+    static func matchesHandoff(_ failure: NSError, handedOff: (url: URL, time: TimeInterval)?, now: TimeInterval) -> Bool {
+        guard failure.domain == "WebKitErrorDomain", failure.code == 102,
+              let handoff = handedOff, now >= handoff.time, now - handoff.time < 3,
+              let url = failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL else { return false }
+        return handoff.url == url
+    }
+
+    static func permitsHandoff(_ target: URL, from source: URL?, current: URL?, main: Bool, clicked: Bool) -> Bool {
+        guard main, clicked, let source, let current, source.host == current.host,
+              ["feishu", "lark"].contains(target.scheme?.lowercased() ?? ""),
+              target.user == nil, target.password == nil, target.host != nil else { return false }
+        for url in [source, current] {
+            guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+                  url.port == nil || url.port == 443, isAllowedSSOHost(url.host) else { return false }
+        }
+        return true
     }
 
     static func isAllowedSSOHost(_ rawHost: String?) -> Bool {

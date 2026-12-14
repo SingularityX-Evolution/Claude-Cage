@@ -27,6 +27,7 @@ func coldSSOWorkspace(t *testing.T, admin bool) *ssoHarness {
 			t.Fatal(err)
 		}
 		mapping.Employees[0].Role = "admin"
+		h.env["CAGE_SSO_ADMIN_SUBJECT"] = "subject-alice"
 		if err := writePrivate(h.identity, mapping); err != nil {
 			t.Fatal(err)
 		}

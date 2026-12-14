@@ -114,6 +114,9 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 			if owner.Source != "managed" || owner.guestID() != guest {
 				continue
 			}
+			if owner.BoundMailbox != "" && !sameMailbox(owner.BoundMailbox, reading.email()) {
+				return empty, errAccountBrowserIdentity
+			}
 			if owner == dest {
 				continue
 			}

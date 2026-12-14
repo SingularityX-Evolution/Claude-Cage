@@ -1943,7 +1943,7 @@ function App() {
     const result = await copyAssignedEmail({
       email,
       writeHost: writeClipboard,
-      syncHostClipboard: () => window.cageSharedClipboardActive && window.cageSyncClipboard?.(),
+      syncHostClipboard: window.cageSharedClipboardActive ? () => window.cageSyncClipboard() : undefined,
       syncGuestClipboard: (text) => remote.current?.syncClipboard(text),
       focusRemote: () => remote.current?.focus(),
     });
@@ -1958,7 +1958,7 @@ function App() {
     const ok = await pasteAssignedEmail({
       email,
       writeHost: writeClipboard,
-      syncHostClipboard: () => window.cageSharedClipboardActive && window.cageSyncClipboard?.(),
+      syncHostClipboard: window.cageSharedClipboardActive ? () => window.cageSyncClipboard() : undefined,
       pasteNative: (text) => remote.current?.pasteNativeText(text),
     });
     if (ok) {

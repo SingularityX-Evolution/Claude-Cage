@@ -147,7 +147,8 @@ def browser_flags(profile_dir, lang):
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--disable-blink-features=AutomationControlled",
         "--lang=" + lang,
-        "--proxy-bypass-list=127.0.0.1;localhost;[::1]",
+        *(["--proxy-server=socks5://127.0.0.1:15302", "--proxy-bypass-list=<-loopback>"]
+          if os.environ.get("ACCOUNT_BROWSER_ROUTE") else []),
     ]
 
 
@@ -241,10 +242,48 @@ def close_browser_windows(children):
         pass
 
 
+def register_callback(address, route):
+    url = urlsplit(address)
+    if not sign_in(url) or url.path not in ("/oauth/authorize", "/cai/oauth/authorize"):
+        return
+    targets = parse_qs(url.query, keep_blank_values=True).get("redirect_uri", [])
+    if not targets:
+        return
+    if len(targets) != 1:
+        raise ValueError("ambiguous callback")
+    target = urlsplit(targets[0])
+    if target.scheme != "http":
+        return
+    if (target.hostname not in ("localhost", "127.0.0.1") or target.username is not None
+            or target.path != "/callback" or not target.port or target.port < 1024
+            or target.port in (15301, 15302, 15900, 18500, 18962)):
+        raise ValueError("invalid callback")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(2)
+        connection.connect(f"/run/account-routes/{route}/browser.sock.callback")
+        connection.sendall(target.port.to_bytes(2, "big"))
+        if connection.recv(1) != b"1":
+            raise ValueError("callback not listening")
+
+
+def navigation_file(address, runtime):
+    if not address or address == "about:blank":
+        return "about:blank"
+    # A random, private file carries the URL to the existing Chromium profile.
+    # Use replace so the bootstrap page does not remain in tab history.
+    with tempfile.NamedTemporaryFile(mode="w", dir=runtime, prefix="open-", suffix=".html", delete=False) as page:
+        target = json.dumps(address).replace("<", r"\u003c")
+        page.write('<meta name="referrer" content="no-referrer"><script>location.replace(' + target + ')</script>')
+    return Path(page.name).as_uri()
+
+
 def serve_account_browser(browser_only):
     # This process inherits the selected Desktop display, keyring and network
     # namespace. Only its workspace user can reach this filesystem socket.
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    route = os.environ.get("ACCOUNT_BROWSER_ROUTE", "")
+    if not re.fullmatch(r"[0-9a-f]{24}", route) or not os.path.samefile("/proc/self/ns/net", "/run/netns/net-" + route):
+        return 1
     profile = Path.home() / ".config/chromium"
     browser = shutil.which("chromium") or shutil.which("google-chrome-stable")
     if not browser:
@@ -263,8 +302,9 @@ def serve_account_browser(browser_only):
             save_language_prefs(profile, lang)
         elif not address and browser_only:
             return
+        register_callback(address, route)
         child = subprocess.Popen(
-            [browser, *flags, address or "about:blank"], env=env,
+            [browser, *flags, navigation_file(address, runtime)], env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         # Chromium normally forwards a new tab to its profile's existing
@@ -291,6 +331,9 @@ def serve_account_browser(browser_only):
             if browser_only:
                 open_address("")
             while not browser_only or any(child.poll() is None for child in children):
+                for page in runtime.glob("open-*.html"):
+                    if time.time() - page.stat().st_mtime > 30:
+                        page.unlink(missing_ok=True)
                 try:
                     connection, _ = server.accept()
                 except TimeoutError:
@@ -357,7 +400,7 @@ def main(address):
             save_language_prefs(regular, lang)
         except OSError:
             pass
-        os.execve(browser, [browser, *browser_flags(regular, lang), address], env)
+        os.execve(browser, [browser, *browser_flags(regular, lang), navigation_file(address, temporary)], env)
     # Each sign-in gets a disposable profile directory in the private runtime
     # directory instead of --incognito, isolating cookies and concurrent flows
     # without setting incognito-detection signals. systemd removes the runtime
@@ -367,7 +410,7 @@ def main(address):
             save_language_prefs(profile, lang)
         except OSError:
             pass
-        return subprocess.call([browser, *browser_flags(profile, lang), address], env=env)
+        return subprocess.call([browser, *browser_flags(profile, lang), navigation_file(address, profile)], env=env)
 
 
 if __name__ == "__main__":

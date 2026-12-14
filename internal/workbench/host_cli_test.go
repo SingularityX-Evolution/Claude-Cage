@@ -501,7 +501,7 @@ func TestHostCLILoginDoesNotFallBackWhenAccountBrowserFails(t *testing.T) {
 	id := strings.Repeat("a", 24)
 	reading := claudeGuestSnapshot{LoggedIn: true, Email: "work@example.test", Organization: "example"}
 	a := claudeAccount{ID: id, Source: "managed", Email: reading.Email, Organization: reading.Organization,
-		Status: "ready", BrowserProfile: true, DesktopInstanceID: id}
+		Status: "ready", BrowserProfile: true, DesktopInstanceID: id, ProxyNodeID: strings.Repeat("b", 24)}
 	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{a}}); err != nil {
 		t.Fatal(err)
 	}

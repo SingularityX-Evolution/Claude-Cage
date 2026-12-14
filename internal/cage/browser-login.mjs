@@ -68,6 +68,33 @@ function canonicalLoginLanguage(value) {
 
 // A login controls only its own targets. Even in a regular profile, redirects
 // and popup URLs must never expose codes or state to the controller.
+// The registration socket is private to the selected account relay. Only
+// submit the listener port, never the login URL or its OAuth parameters.
+export async function registerAccountCallback(route, url) {
+  if (!route || !official.has(url.hostname) || !/^\/(cai\/)?oauth\/authorize$/.test(url.pathname)) return;
+  const targets = url.searchParams.getAll("redirect_uri");
+  if (!targets.length) return;
+  if (targets.length !== 1) throw new Error("授权回调无效");
+  const target = new URL(targets[0]);
+  if (target.protocol !== "http:") return;
+  const port = Number(target.port);
+  if (!["127.0.0.1", "localhost"].includes(target.hostname) || target.username || target.password ||
+      target.pathname !== "/callback" || port < 1024 || [15301, 15302, 15900, 18500, 18962].includes(port))
+    throw new Error("授权回调无效");
+  await new Promise((resolve, reject) => {
+    const socket = net.connect({ path: `/run/account-routes/${route}/browser.sock.callback` });
+    const fail = () => { socket.destroy(); reject(new Error("授权回调无效")); };
+    socket.setTimeout(2000, fail);
+    socket.once("error", fail).once("end", fail);
+    socket.once("data", data => {
+      if (data.toString() !== "1") return fail();
+      socket.destroy();
+      resolve();
+    });
+    socket.write(Buffer.from([port >> 8, port & 255]));
+  });
+}
+
 export class LoginBrowser {
   constructor(cdp, cookies, { commandTimeout = 12000, navigateTimeout = 30000, navigateWait = 3000, syncVisibility } = {}) {
     this.cookies = cookies;
@@ -113,6 +140,7 @@ export class LoginBrowser {
     const allowed = external && key ? ["http:", "https:"].includes(url.protocol) :
       url.protocol === "https:" && !url.port && (official.has(url.hostname) || isClaudeSignIn(address, true));
     if (!allowed || url.username || url.password) throw new Error("仅可打开官方登录地址");
+    if (url.protocol === "https:" && !url.port) await registerAccountCallback(route, url);
     const preferredLanguage = key && canonicalLoginLanguage(language);
     let stage = "finish-previous";
     let profile, proxy, createdProfile = false;

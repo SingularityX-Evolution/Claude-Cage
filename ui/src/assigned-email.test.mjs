@@ -197,3 +197,17 @@ test("unlogged account card and browser incognito banner render assignedEmail wi
     ["paste", "wang.hao@nadiguamusang.com"],
   ]);
 });
+
+test("clipboard failure never sends a fallback paste", async () => {
+  for (const failure of ["host", "sync", "vnc"]) {
+    let nativeCalls = 0;
+    const ok = await pasteAssignedEmail({
+      email: "test@example.com",
+      writeHost: () => { if (failure === "host") throw Error("copy failed"); },
+      syncHostClipboard: () => failure !== "sync",
+      pasteNative: () => { nativeCalls++; throw Error("VNC unavailable"); },
+    });
+    assert.equal(ok, false);
+    assert.equal(nativeCalls, failure === "vnc" ? 1 : 0);
+  }
+});

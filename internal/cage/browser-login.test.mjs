@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AccountLoginCookies } from "./browser-cookies.mjs";
-import { LoginBrowser, accountProxy, formatCDPDiagnostic, isClaudeSignIn } from "./browser-login.mjs";
+import { registerAccountCallback, LoginBrowser, accountProxy, formatCDPDiagnostic, isClaudeSignIn } from "./browser-login.mjs";
 
 test("login redirects and popups stay private, closing one login leaves the other open", async () => {
   const closed = [];
@@ -523,5 +523,13 @@ test("invalid mail routing inputs never reach Chromium", async () => {
   }
   for (const url of ["file:///tmp/mail", "http://name:password@example.test/", "http://claude.ai/login", "https://claude.ai:8443/magic-link"]) {
     await assert.rejects(browser.openMailLink(url, () => {}, { account }));
+  }
+});
+
+test("account registration rejects reserved loopback callbacks before IPC", async () => {
+  for (const port of [53, 443, 1023, 15301, 15302, 15900, 18500, 18962]) {
+    const login = new URL("https://claude.ai/oauth/authorize");
+    login.searchParams.set("redirect_uri", "http://127.0.0.1:" + port + "/callback");
+    await assert.rejects(registerAccountCallback("a".repeat(24), login), /授权回调无效/);
   }
 });

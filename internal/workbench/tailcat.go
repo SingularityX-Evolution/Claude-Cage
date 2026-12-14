@@ -3,11 +3,10 @@ package workbench
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
+	"crypto/ecdh"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -21,8 +20,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 // Private names are interpreted strictly by the host controller, never by OS
@@ -47,13 +44,6 @@ var (
 )
 
 type tailcatDialer func(context.Context, string, string) (net.Conn, error)
-
-type tailcatLockLease struct {
-	PID       int               `json:"pid"`
-	PeerHash  string            `json:"peerHash"`
-	Ports     map[string]string `json:"ports"`
-	UpdatedAt int64             `json:"updatedAt"`
-}
 
 type privateServices struct {
 	mail, clash, key, address, bin, profile string
@@ -123,15 +113,42 @@ func (p privateServices) endpoint(u *url.URL, name string) bool {
 		u.User == nil && u.Fragment == ""
 }
 
+func tailcatContents(path string) ([]byte, error) {
+	f, err := openTailcatFile(path, false)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 8193))
+	if err != nil || len(b) == 0 || len(b) > 8192 {
+		return nil, errors.New("invalid Tailcat file")
+	}
+	return b, nil
+}
+
+func tailcatIdentity(data []byte) (string, error) {
+	var record struct{ Private string }
+	if json.Unmarshal(data, &record) != nil || !strings.HasPrefix(record.Private, "privkey:") {
+		return "", errors.New("invalid Tailcat key")
+	}
+	raw, err := hex.DecodeString(strings.TrimPrefix(record.Private, "privkey:"))
+	if err != nil {
+		return "", errors.New("invalid Tailcat key")
+	}
+	defer clear(raw)
+	key, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(key.PublicKey().Bytes()), nil
+}
 func validatePrivateTailcatFile(path string) error {
-	if path == "" || !filepath.IsAbs(path) || host.CheckPrivateFile(path) != nil {
-		return errors.New("Tailcat requires a private key and peer address file")
+	data, err := tailcatContents(path)
+	if err != nil {
+		return err
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 8192 || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
-		return errors.New("invalid Tailcat file size or permissions")
-	}
-	return nil
+	_, err = tailcatIdentity(data)
+	return err
 }
 
 func (p privateServices) validateCredentials() (string, error) {
@@ -140,10 +157,7 @@ func (p privateServices) validateCredentials() (string, error) {
 }
 
 func (p privateServices) resolveCredentials() (string, string, error) {
-	if err := validatePrivateTailcatFile(p.address); err != nil {
-		return "", "", err
-	}
-	raw, err := os.ReadFile(p.address)
+	raw, err := tailcatContents(p.address)
 	peer := strings.TrimSpace(string(raw))
 	if err != nil || len(peer) > 4096 || !tailcatPeer.MatchString(peer) {
 		return "", "", errors.New("invalid private Tailcat peer address")
@@ -180,7 +194,7 @@ func ensureTailcatDeviceKey(binOverride, keyPath string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return errors.New("unable to prepare Tailcat key directory")
 	}
-	lockFile, err := openTailcatLockFile(keyPath)
+	lockFile, err := openTailcatFile(keyPath+".lock", true)
 	if err != nil {
 		return err
 	}
@@ -219,9 +233,12 @@ func ensureTailcatDeviceKey(binOverride, keyPath string) error {
 	if err != nil {
 		return err
 	}
-	tmpPath := filepath.Join(dir, fmt.Sprintf(".tailcat-gen-%d-%d.private.json", os.Getpid(), time.Now().UnixNano()))
-	defer os.Remove(tmpPath)
-
+	tmpDir, err := os.MkdirTemp(dir, ".tailcat-gen-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+	tmpPath := filepath.Join(tmpDir, "client.private.json")
 	genCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(genCtx, executable, "genkey", "--client", "--key="+tmpPath)
@@ -230,11 +247,6 @@ func ensureTailcatDeviceKey(binOverride, keyPath string) error {
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
 		return errors.New("Tailcat failed to generate device key")
-	}
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(tmpPath, 0o600); err != nil {
-			return errors.New("unable to secure Tailcat device key")
-		}
 	}
 	if err := validatePrivateTailcatFile(tmpPath); err != nil {
 		return err
@@ -253,72 +265,29 @@ func tailcatCleanEnv(executable string) []string {
 	return env
 }
 
-func hashTailcatPeer(peer string) string {
-	sum := sha256.Sum256([]byte(peer))
-	return hex.EncodeToString(sum[:])
-}
+// Derive the node public key instead of trusting a mutable JSON label.
+// Independent profiles that contain a copy of one key contend on one lock.
+var tailcatLockOpen sync.Mutex
 
-func openTailcatLockFile(keyPath string) (*os.File, error) {
-	lockPath := keyPath + ".lock"
-	if info, err := os.Lstat(lockPath); err == nil {
-		if !info.Mode().IsRegular() {
-			return nil, errors.New("invalid Tailcat lock file")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, errors.New("unable to inspect Tailcat lock file")
-	}
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+func lockTailcatIdentity(identity string) (*os.File, error) {
+	tailcatLockOpen.Lock()
+	defer tailcatLockOpen.Unlock()
+	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, errors.New("unable to open Tailcat lock file")
+		return nil, err
 	}
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(lockPath, 0o600)
+	dir := filepath.Join(home, ".cage-tailcat-locks")
+	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
 	}
-	return f, nil
-}
-
-func readTailcatLockLease(f *os.File) (tailcatLockLease, bool) {
-	if f == nil {
-		return tailcatLockLease{}, false
+	path := filepath.Join(dir, identity+".lock")
+	f, err := openTailcatFile(path, true)
+	// On Darwin simultaneous O_CREAT opens can race the initial directory
+	// entry publication. Retry only ENOENT and repeat all descriptor checks.
+	if errors.Is(err, os.ErrNotExist) {
+		return openTailcatFile(path, true)
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return tailcatLockLease{}, false
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, 4096))
-	if err != nil || len(raw) == 0 {
-		return tailcatLockLease{}, false
-	}
-	var lease tailcatLockLease
-	if err := json.Unmarshal(raw, &lease); err != nil {
-		return tailcatLockLease{}, false
-	}
-	if lease.PID <= 0 || lease.PeerHash == "" || len(lease.Ports) == 0 {
-		return tailcatLockLease{}, false
-	}
-	return lease, true
-}
-
-func writeTailcatLockLease(f *os.File, peer string, ports map[string]string) {
-	if f == nil {
-		return
-	}
-	copied := make(map[string]string, len(ports))
-	for k, v := range ports {
-		copied[k] = v
-	}
-	payload, err := json.Marshal(tailcatLockLease{
-		PID:       os.Getpid(),
-		PeerHash:  hashTailcatPeer(peer),
-		Ports:     copied,
-		UpdatedAt: time.Now().UnixMilli(),
-	})
-	if err != nil {
-		return
-	}
-	_ = f.Truncate(0)
-	_, _ = f.Seek(0, io.SeekStart)
-	_, _ = f.Write(payload)
-	_ = f.Sync()
+	return f, err
 }
 
 func releaseTailcatLock(f *os.File) {
@@ -354,52 +323,17 @@ func probeTailcatLocalPort(ctx context.Context, addr string) bool {
 	return true
 }
 
-// acquireTailcatLock acquires an exclusive flock on <keyPath>.lock so no two
-// tailcat forward processes can ever run concurrently with the same WireGuard
-// private key. If another live forwarder already holds the lock for the exact
-// same peer and exposes a healthy local listener for remotePort, its active
-// loopback address is returned for safe reuse without spawning a second child.
-func acquireTailcatLock(ctx context.Context, keyPath, peer, remotePort string) (*os.File, string, error) {
-	targetHash := hashTailcatPeer(peer)
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, "", err
-		}
-		f, err := openTailcatLockFile(keyPath)
-		if err != nil {
-			return nil, "", err
-		}
-		lockErr := lockController(f)
-		if lockErr == nil {
-			return f, "", nil
-		}
-		if !controllerLockContended(lockErr) {
-			_ = f.Close()
-			return nil, "", errors.New("unable to lock Tailcat private key")
-		}
-		lease, hasLease := readTailcatLockLease(f)
-		_ = f.Close()
-
-		if hasLease {
-			if lease.PeerHash != targetHash {
-				return nil, "", errTailcatKeyBusy
-			}
-			if processExists(lease.PID) {
-				if addr := lease.Ports[remotePort]; probeTailcatLocalPort(ctx, addr) {
-					return nil, addr, nil
-				}
-			}
-		}
-		if time.Now().After(deadline) {
-			return nil, "", errTailcatKeyBusy
-		}
-		select {
-		case <-ctx.Done():
-			return nil, "", ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
+// Never trust a port or PID from another controller's lease.
+func acquireTailcatLock(identity string) (*os.File, error) {
+	f, err := lockTailcatIdentity(identity)
+	if err != nil {
+		return nil, err
 	}
+	if err := lockController(f); err != nil {
+		f.Close()
+		return nil, errTailcatKeyBusy
+	}
+	return f, nil
 }
 
 func (p privateServices) transport(name, remotePort string) *http.Transport {
@@ -441,18 +375,46 @@ func (p privateServices) transport(name, remotePort string) *http.Transport {
 				if err != nil {
 					return nil, err
 				}
-				return dialer.DialContext(ctx, "tcp", localAddr)
+				conn, dialErr = dialer.DialContext(ctx, "tcp", localAddr)
+				if dialErr != nil {
+					return nil, dialErr
+				}
+			}
+			if !p.manager.ownsConnection(ctx, conn, remotePort, peer) {
+				conn.Close()
+				return nil, errors.New("unverified Tailcat endpoint")
 			}
 			return conn, nil
 		},
 	}
 }
 
-// tailcatManager owns a single host-only userspace `tailcat forward` child
-// process for the controller lifetime, protected by an exclusive <key>.lock
-// file lock so one WireGuard private key is never used by two concurrent
-// tailcat processes on the same host.
+// Confirm ownership after dialing and before writing any HTTP headers.
+func (m *tailcatManager) ownsConnection(ctx context.Context, conn net.Conn, remotePort, peer string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	addr := conn.RemoteAddr().String()
+	if m.done == nil || m.peer != peer || m.ports[remotePort] != addr || !isLoopbackHostPort(addr) {
+		return false
+	}
+	select {
+	case <-m.done:
+		return false
+	default:
+	}
+	if runtime.GOOS == "darwin" {
+		// Inspect the actual accepted socket before the transport sends credentials.
+		check, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(check, "/usr/sbin/lsof", "-nP", "-a", "-p", strconv.Itoa(m.pid), "-iTCP", "-Fn").Output()
+		return err == nil && strings.Contains(string(out), "\nn"+addr+"->"+conn.LocalAddr().String()+"\n")
+	}
+	return processExists(m.pid)
+}
+
 type tailcatManager struct {
+	start    sync.Mutex
+	pid      int
 	mu       sync.Mutex
 	key      string
 	peer     string
@@ -483,6 +445,17 @@ func resolveTailcatBinary(override string) (string, error) {
 }
 
 func (m *tailcatManager) ensurePort(ctx, life context.Context, binOverride, key, peer, remotePort string) (string, error) {
+	m.start.Lock()
+	defer m.start.Unlock()
+	data, err := tailcatContents(key)
+	if err != nil {
+		return "", err
+	}
+	defer clear(data)
+	identity, err := tailcatIdentity(data)
+	if err != nil {
+		return "", err
+	}
 	m.mu.Lock()
 	if m.done != nil {
 		select {
@@ -496,7 +469,7 @@ func (m *tailcatManager) ensurePort(ctx, life context.Context, binOverride, key,
 			releaseTailcatLock(lf)
 			m.mu.Lock()
 		default:
-			if m.key == key && m.peer == peer {
+			if m.key == identity && m.peer == peer {
 				if addr, ok := m.ports[remotePort]; ok {
 					m.mu.Unlock()
 					return addr, nil
@@ -522,36 +495,24 @@ func (m *tailcatManager) ensurePort(ctx, life context.Context, binOverride, key,
 		return "", err
 	}
 
-	lockFile, reusedAddr, err := acquireTailcatLock(ctx, key, peer, remotePort)
+	lockFile, err := acquireTailcatLock(identity)
 	if err != nil {
 		return "", err
 	}
-	if reusedAddr != "" {
-		return reusedAddr, nil
+	// Pass only the exact bytes checked above, never reopen the caller's path.
+	privateDir, err := os.MkdirTemp(filepath.Dir(lockFile.Name()), "launch-")
+	if err != nil {
+		releaseTailcatLock(lockFile)
+		return "", err
 	}
-
+	defer os.RemoveAll(privateDir)
+	key = filepath.Join(privateDir, "client.private.json")
+	if err = os.WriteFile(key, data, 0600); err != nil {
+		releaseTailcatLock(lockFile)
+		return "", err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// Double-check after re-acquiring lock in case a concurrent caller started it.
-	if m.done != nil {
-		select {
-		case <-m.done:
-			lf := m.lockFile
-			m.ports = nil
-			m.done = nil
-			m.cancel = nil
-			m.lockFile = nil
-			releaseTailcatLock(lf)
-		default:
-			if m.key == key && m.peer == peer {
-				if addr, ok := m.ports[remotePort]; ok {
-					releaseTailcatLock(lockFile)
-					return addr, nil
-				}
-			}
-			m.stopLocked()
-		}
-	}
 	if life != nil && life.Err() != nil {
 		releaseTailcatLock(lockFile)
 		return "", errors.New("controller shutting down")
@@ -631,14 +592,15 @@ func (m *tailcatManager) ensurePort(ctx, life context.Context, binOverride, key,
 			m.backoff = time.Now().Add(2 * time.Second)
 			return "", errors.New("Tailcat forwarder failed to initialize")
 		}
-		m.key = key
+		m.key = identity
+		m.pid = cmd.Process.Pid
 		m.peer = peer
 		m.ports = res.ports
 		m.cancel = cancel
 		m.done = done
 		m.lockFile = lockFile
 		m.backoff = time.Time{}
-		writeTailcatLockLease(lockFile, peer, res.ports)
+
 		go func(d chan struct{}) {
 			<-d
 			m.releaseExited(d)

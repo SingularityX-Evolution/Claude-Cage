@@ -8,7 +8,9 @@ app_name="${CAGE_APP_NAME:-Cage}"
 default_profile="${CAGE_DEFAULT_PROFILE:-}"
 if [[ ! "$bundle_id" =~ ^[A-Za-z0-9.-]+$ ]]; then echo 'Invalid CAGE_BUNDLE_ID.' >&2; exit 2; fi
 if [[ -z "$app_name" || "$app_name" == */* || "$app_name" =~ [\<\>\&\"\'\`] ]]; then echo 'Invalid CAGE_APP_NAME.' >&2; exit 2; fi
-if [[ -n "$default_profile" && "$default_profile" =~ [\<\>\&\"\'\`] ]]; then echo 'Invalid CAGE_DEFAULT_PROFILE.' >&2; exit 2; fi
+if [[ -n "$default_profile" && ( ! "$default_profile" =~ ^[.]?[A-Za-z0-9_-][A-Za-z0-9_.-]*$ || "$default_profile" == *..* || -L "$HOME/$default_profile" ) ]]; then
+  echo 'Invalid CAGE_DEFAULT_PROFILE.' >&2; exit 2
+fi
 if [[ "${1:-}" == --intel-macos-test ]]; then
   [[ $(uname -m) == x86_64 ]] || { echo 'Intel test packages require an Intel Mac.' >&2; exit 2; }
   bundle_id+=.intel-macos-test

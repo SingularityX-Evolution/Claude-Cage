@@ -41,6 +41,9 @@ type mailStreamStatus struct {
 }
 
 type mailAccountStream struct {
+	epoch     *bindingEpoch
+	life      context.Context
+	stop      context.CancelFunc
 	accountID string
 	recipient string
 	cursorDir string
@@ -76,9 +79,9 @@ func newMailAccountStream(profile, accountID, recipient string, service mailStre
 	return &mailAccountStream{
 		accountID: accountID,
 		recipient: strings.ToLower(strings.TrimSpace(recipient)),
-		cursorDir: filepath.Join(profile, mailMessageDirName, mailCursorsDirName),
+		cursorDir: filepath.Join(profile, mailMessageDirName, mailCursorsDirName, mailboxPartition(recipient)),
 		service:   service,
-		messages:  messages,
+		messages:  messages.forRecipient(recipient),
 		now:       time.Now,
 		longPoll:  mailStreamLongPollWait,
 		status:    "syncing",
@@ -166,6 +169,13 @@ func (s *mailAccountStream) syncOnce(ctx context.Context, wait time.Duration) (h
 	if s.service == nil || s.messages == nil {
 		return false, errors.New("邮件服务尚未配置")
 	}
+	if s.life != nil {
+		linked, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(s.life, cancel)
+		defer stop()
+		ctx = linked
+	}
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
@@ -181,6 +191,14 @@ func (s *mailAccountStream) syncOnce(ctx context.Context, wait time.Duration) (h
 	s.mu.Unlock()
 
 	callCtx := withMailWatchSSOEmail(ctx, ssoEmail)
+	if s.life != nil && s.life.Err() != nil {
+		return false, context.Canceled
+	}
+	if s.epoch != nil {
+		s.epoch.mu.RLock()
+		callCtx = context.WithValue(callCtx, mailGrantKey{}, s.epoch.grant)
+		s.epoch.mu.RUnlock()
+	}
 	page, err := s.service.MailboxEvents(callCtx, s.recipient, afterSeq, mailStreamBatchLimit, wait)
 	if err != nil {
 		notice, permanent := classifyStreamSyncError(err)
@@ -208,7 +226,19 @@ func (s *mailAccountStream) syncOnce(ctx context.Context, wait time.Duration) (h
 				fetchErr = validateManagedOriginal(s.recipient, ev.Folder, orig)
 			}
 			if fetchErr == nil {
-				_, fetchErr = s.messages.writeOriginal(s.accountID, orig.SHA256, orig.Data)
+				if s.epoch != nil {
+					s.epoch.mu.RLock()
+				}
+				if ctx.Err() != nil || s.life != nil && s.life.Err() != nil {
+					fetchErr = context.Canceled
+				} else if ev.SHA256 != orig.SHA256 || !sameMailbox(ev.Recipient, s.recipient) {
+					fetchErr = errMailOriginalInvalid
+				} else {
+					_, fetchErr = s.messages.writeOriginal(s.accountID, orig.SHA256, orig.Data)
+				}
+				if s.epoch != nil {
+					s.epoch.mu.RUnlock()
+				}
 			}
 			if fetchErr != nil {
 				notice, permanent := classifyStreamSyncError(fetchErr)
@@ -225,6 +255,9 @@ func (s *mailAccountStream) syncOnce(ctx context.Context, wait time.Duration) (h
 				eventNotice = notice
 			}
 		}
+		if ctx.Err() != nil || s.life != nil && s.life.Err() != nil {
+			return false, context.Canceled
+		}
 		nowMS := s.now().UnixMilli()
 		s.mu.Lock()
 		s.lastSeq = ev.Seq
@@ -236,6 +269,9 @@ func (s *mailAccountStream) syncOnce(ctx context.Context, wait time.Duration) (h
 		}
 	}
 
+	if ctx.Err() != nil || s.life != nil && s.life.Err() != nil {
+		return false, context.Canceled
+	}
 	nowMS := s.now().UnixMilli()
 	s.mu.Lock()
 	s.lastSyncAt = nowMS
@@ -267,6 +303,13 @@ func (s *mailAccountStream) syncAllCatchup(ctx context.Context) error {
 }
 
 func (s *mailAccountStream) run(ctx context.Context, active func() bool) {
+	if s.life != nil {
+		linked, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(s.life, cancel)
+		defer stop()
+		ctx = linked
+	}
 	delay := mailStreamBaseRetry
 	caughtUp := false
 	for ctx.Err() == nil {

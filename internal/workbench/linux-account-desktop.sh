@@ -93,12 +93,18 @@ if [[ $scope == stop ]]; then
   fi
   exit 0
 fi
+if [[ $profile == persistent && $scope != node-* ]]; then exit 2; fi
 if [[ $action != browser ]]; then
   test -x /usr/bin/claude-desktop
 else
   [[ $profile == persistent ]]
 fi
 if systemctl is-active --quiet "$unit.service"; then
+  if [[ $scope == node-* ]]; then
+    pid=$(systemctl show --property=MainPID --value "$unit.service")
+    [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/ns/net -ef /run/netns/net-${scope#node-} ]] || exit 2
+    [[ $(systemctl show --property=Slice --value "$unit.service") == cagebrowser.slice ]] || exit 2
+  fi
   if [[ $action != start || ! -f "$runtime/browser-only" ]]; then exit 0; fi
   # Switch from the standalone browser to Desktop. Both use the existing
   # Chromium directory and the same network scope.
@@ -117,6 +123,7 @@ if [[ $scope == dedicated || $scope == node-* ]]; then
   bindings="/etc/netns/$namespace/resolv.conf:/etc/resolv.conf"
   if [[ $scope == node-* ]]; then
     [[ -s /etc/netns/$namespace/nsswitch.conf ]] || { echo '专属网络尚未就绪'; exit 1; }
+    props+=("--slice=cagebrowser.slice" "--property=Environment=ACCOUNT_BROWSER_ROUTE=$route" "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK")
     bindings+=" /etc/netns/$namespace/nsswitch.conf:/etc/nsswitch.conf"
   fi
   props+=("--property=BindReadOnlyPaths=$bindings"

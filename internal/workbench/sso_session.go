@@ -34,6 +34,7 @@ type ssoPending struct {
 // unlocked, the employee session decides which managed accounts and mailboxes
 // the request may reach.
 type ssoSession struct {
+	binding       *bindingEpoch
 	lifetime      context.Context
 	cancel        context.CancelFunc
 	Subject       string

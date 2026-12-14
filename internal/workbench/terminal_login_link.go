@@ -79,6 +79,10 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		employeeDenied(w)
 		return
 	}
+	if a.Source == "managed" && a.ProxyNodeID == "" {
+		employeeDenied(w)
+		return
+	}
 	login := terminal.id
 	if terminal.loginGuestID != "" {
 		// Match the official CLI helper's private browser and cleanup key.

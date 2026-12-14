@@ -22,6 +22,9 @@ func (f *fakeBindingResolver) set(ssoEmail string, res mailBindingResolution) {
 	if f.bindings == nil {
 		f.bindings = map[string]mailBindingResolution{}
 	}
+	if res.Activated {
+		res.Grant = "fixture"
+	}
 	f.bindings[strings.ToLower(strings.TrimSpace(ssoEmail))] = res
 }
 

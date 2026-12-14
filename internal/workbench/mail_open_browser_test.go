@@ -77,7 +77,12 @@ func TestMailOpenLinkUsesOnlyThePreparedAccountRoute(t *testing.T) {
 	r.SetPathValue("id", accountID)
 	r.SetPathValue("message", "test-login")
 	w := httptest.NewRecorder()
-	s.mailOpenLink(w, r.WithContext(context.WithValue(r.Context(), ssoEmployeeKey{}, ssoSession{})))
+	recipient := "fixture@example.com"
+	inbox := s.mailController().messages.forRecipient(recipient)
+	if _, err := inbox.writeOriginal(accountID, "test-login", []byte("To: "+recipient+"\r\nContent-Type: text/html\r\n\r\n<a href=\""+address+"\">Sign in</a>")); err != nil {
+		t.Fatal(err)
+	}
+	s.mailOpenLink(w, r.WithContext(context.WithValue(r.Context(), ssoEmployeeKey{}, ssoSession{Accounts: map[string]string{accountID: recipient}})))
 	if w.Code != 409 || !strings.Contains(w.Body.String(), "独立浏览器") || opens.Load() != 0 {
 		t.Fatal("employee without an isolated desktop reached the operator browser")
 	}

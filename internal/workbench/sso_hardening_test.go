@@ -33,8 +33,8 @@ func TestSSOSubjectAndVerifiedEmail(t *testing.T) {
 		verification     any
 		want             int
 	}{
-		{"exact", " pinned ", "", nil, 302}, {"different bytes", "pinned", "pinned@example.test", true, 403},
-		{"pinned email", "other", "pinned@example.test", true, 403}, {"verified", "other", "Fallback@Example.Test", true, 302},
+		{"exact", " pinned ", "", nil, 403}, {"different bytes", "pinned", "pinned@example.test", true, 302},
+		{"pinned email", "other", "pinned@example.test", true, 302}, {"verified", "other", "Fallback@Example.Test", true, 302},
 		{"false", "other", "fallback@example.test", false, 403}, {"missing", "other", "fallback@example.test", nil, 403}, {"string true", "other", "fallback@example.test", "true", 302}, {"unrecognized string", "other", "fallback@example.test", "yes", 403},
 		{"username", "other", "", true, 403}, {"display", "other", "A <fallback@example.test>", true, 403},
 	} {

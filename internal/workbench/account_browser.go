@@ -128,6 +128,9 @@ func (s *Server) checkAccountBrowserNode(parent context.Context, node string) er
 // Start the registered profile and send the address under the same operation
 // lock used to change its route or delete it.
 func (s *Server) openAccountBrowserPage(ctx context.Context, a claudeAccount, address string) error {
+	if a.ProxyNodeID == "" {
+		return errors.New("账号浏览器需要独立代理网络")
+	}
 	if !a.BrowserProfile {
 		return errors.New("此账号没有独立浏览器配置")
 	}

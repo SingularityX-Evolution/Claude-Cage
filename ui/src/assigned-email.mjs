@@ -83,7 +83,7 @@ export async function copyAssignedEmail({
       guestSynced = false;
     }
   }
-  if (typeof syncHostClipboard === "function") {
+  if (hostCopied && typeof syncHostClipboard === "function") {
     try {
       await syncHostClipboard();
       guestSynced = true;
@@ -105,13 +105,14 @@ export async function pasteAssignedEmail({
 }) {
   const value = String(email || "").trim();
   if (!value) return false;
-  // Best-effort host clipboard sync so subsequent Cmd+V also has the email.
   try {
-    await copyTextWithFallback(value, { writeClipboardFn: writeHost });
-  } catch {}
-  if (typeof syncHostClipboard === "function") {
-    try { await syncHostClipboard(); } catch {}
+    const copied = typeof writeHost === "function"
+      ? (await writeHost(value)) !== false
+      : await copyTextWithFallback(value);
+    if (!copied || typeof pasteNative !== "function") return false;
+    if (typeof syncHostClipboard === "function" && await syncHostClipboard() === false) return false;
+    return Boolean(await pasteNative(value));
+  } catch {
+    return false;
   }
-  if (typeof pasteNative !== "function") return false;
-  return Boolean(await pasteNative(value));
 }

@@ -25,14 +25,14 @@ SSO 模式会跳过后台的自动桌面状态同步（auto-reconcile）和更�
   - 未登录访问受保护 API → `401`；
   - 跨员工访问他人账号 ID、任务、邮件原件、开链或同步 → `403`；
   - `GET /api/mail` 与 `GET /api/claude-accounts` 只返回本人获授权账号；
-  - `isForbidden=true`、邮箱域不在允许列表、未映射员工、无分配账号 → 登录被拒绝。
+  - `isForbidden=true`、邮箱未验证、邮箱域不在允许列表会导致登录失败。未激活员工可进入激活提示页，访问工作台资源会收到 `403 claude_account_not_activated`。
 - **开放重定向防护**：`return` 参数只接受同站绝对路径，服务端与前端各校验一次；
   `https://…`、`//…`、反斜杠和控制字符一律回退到 `/`。
 - **测试入口收敛**：`CAGE_MAIL_TEST_ENTRY` 默认关闭。启用 SSO 时，隔离测试入口仍要求员工会话，
   且只能对服务端映射给自己的测试账号发起；收件人永远来自服务端映射，请求里的 `recipient`
   会被严格 JSON 校验拒绝。
 - **向后兼容**：未启用 SSO 时使用原有的本机会话验证流程，原有本地工作台、launch ticket、
-  `/api/session` Cookie、`mail-identities.json` v1 和全部既有基线行为保持不变。
+  `/api/session` Cookie 仍可使用。新版 LocalMailWatch 独立强制校验读信凭据。
 
 ## 服务端配置
 
@@ -43,7 +43,8 @@ SSO 模式会跳过后台的自动桌面状态同步（auto-reconcile）和更�
 | `CAGE_SSO_CLIENT_ID` | 启用时是 | Casdoor application 的 client id。 |
 | `CAGE_SSO_CLIENT_SECRET` | 否 | 仅 confidential client 需要；public client 走纯 PKCE。 |
 | `CAGE_SSO_REDIRECT_URL` | 启用时是 | 必须是绝对回调地址，例如 `http://localhost:<port>/api/sso/callback`。 |
-| `CAGE_SSO_ALLOWED_DOMAINS` | 否 | 逗号分隔的员工邮箱域，例如 `singularity-x.ai`；未配置时只依赖显式员工映射。 |
+| `CAGE_SSO_ALLOWED_DOMAINS` | 否 | 逗号分隔的员工邮箱域，例如 `singularity-x.ai`；未配置时仍须通过中央绑定校验。 |
+| `CAGE_SSO_ADMIN_SUBJECT` | 否 | 已验证的管理员 OIDC `sub`，精确匹配。未设置时没有 SSO 管理员。 |
 | `CAGE_SSO_SCOPES` | 否 | 默认 `openid profile email`，必须包含 `openid`。 |
 
 Casdoor 侧需要（真实联调前由定海确认）：
@@ -54,42 +55,25 @@ Casdoor 侧需要（真实联调前由定海确认）：
 4. 员工邮箱字段 `email` 和验证字段 `email_verified` 的位置，以及 `isForbidden` 的返回位置；
 5. 是否已开启 `openid`、`profile`、`email` scope。
 
-## 员工身份映射（`mail-identities.json`）
+## 中央激活与切换
 
-版本 2 在既有 v1 的 `accounts` / `test_accounts` 基础上增加 `employees`，v1 文件仍可读取：
+LocalMailWatch 的启用绑定决定员工可使用的 Claude 邮箱。旧版
+`mail-identities.json` 仅可帮助查找已有账号，无法授予权限或管理员身份。
+管理员也需要有效绑定，只能读取自己的账号与邮件。管理权限限于团队环境、
+设置读取和明确放行的账号操作。
 
-```json
-{
-  "version": 2,
-  "accounts": {
-    "0123456789abcdef01234567": "alice+claude@singularity-x.ai"
-  },
-  "test_accounts": ["0123456789abcdef01234567"],
-  "employees": [
-    {
-      "subject": "casdoor-subject-alice",
-      "email": "alice@singularity-x.ai",
-      "display_name": "Alice Example",
-      "accounts": [
-        {
-          "account_id": "0123456789abcdef01234567",
-          "mailbox": "alice+claude@singularity-x.ai"
-        }
-      ]
-    }
-  ]
-}
-```
+1. 通过 [Tailcat 专用通道](mail-watch-channel.md) 配置独立设备密钥、网关和邮件服务。
+   通过安全渠道在受信工作台配置目录与 LocalMailWatch 状态目录放置相同的
+   `binding-resolver.key`，使用独立随机的 32 字节二进制密钥、单链接、属主权限
+   `0600`，勿复用客户端或管理令牌。仅向可信服务进程提供该密钥。
+2. 为团队和已有受管账号配置有效节点，固定出口策略为 `dynamic / country / MY`。
+   更新客机账号网络、浏览器与桌面服务，核对 cgroup v2 和 iptables 的 cgroup 路径匹配支持。
+3. 在维护窗口同步更新控制面、工作台与桌面端。旧客户端无法生成主体证明或发送签名凭据。
+   用独立测试账号确认本人可访问、跨账号被拒，再停用绑定检查现有连接关闭。
+4. 每个主体的正缓存最多 4 秒。后台每 3 秒复核，单次超时 2 秒。检测到停用、
+   改绑或解析失败就取消旧绑定上下文和收信流。用户也可在提示页立即刷新。
 
-- `sub`（也支持旧字段 `subject`）按原字符串精确匹配。仅填写邮箱的条目要求 IdP 在同一份身份声明中提供经过验证的邮箱。启用域名限制时，所有员工均须提供经过验证的裸邮箱地址，允许列表中的域名精确匹配。
-- 普通员工只能查看分配给自己的账号、邮件和独立桌面。机器桌面、通用终端、项目、全局设置和设备控制需要在本地员工条目中显式配置 `"role": "admin"`。Casdoor 管理员身份不会授予此权限。
-- 具有交互式 VM shell 的 Claude 终端同样属于管理员。固定登录命令的 PTY 按托管账号授权。SSO 员工直接连接工作负载监听器，网关不会使用共享的远程凭据代理员工会话。
-- 每个受管账号仅允许一个员工拥有。SSO 工作区在首次迁移后自动解锁。修改映射后重启工作台，邮件服务和 SSO 在同一份完整校验通过的映射上运行。
-- 每个员工可映射一个或多个受管 Claude 账号，每个账号必须带服务端分配邮箱。
-- 员工邮箱在所有员工之间唯一，分配邮箱在全局唯一；员工条目与旧 `accounts` 冲突时会拒绝加载。
-- 该文件由管理员维护，没有任何 HTTP 路由可以写入。
-
-## 验证结果
+## 历史验证结果（中央激活改造前）
 
 - `go test ./internal/workbench -run 'TestSSO' -count=1`：全部通过。覆盖正常登录/登出、
   员工账号与邮箱映射、401/403、`isForbidden`、未映射、错误 `state`/`nonce`/签名/过期
@@ -137,8 +121,7 @@ RS256，JWT-Custom 含 `Email`、`EmailVerified`、`DisplayName`、`IsForbidden`
 1. 为正式 workbench 地址在 Casdoor 注册新的精确回调地址，并替换
    `CAGE_SSO_REDIRECT_URL`；
 2. 按部署方式确认 `CAGE_SSO_CLIENT_ID` 与是否需要 `CAGE_SSO_CLIENT_SECRET`；
-3. 用正式员工名单维护 `mail-identities.json` v2 的 `employees` 映射，
-   不要把真实映射文件提交进仓库；
+3. 在 LocalMailWatch 管理端维护正式员工绑定，密钥和员工数据保留在部署环境中。
 4. 若 IdP 侧调整 `JWT-Custom` 字段名，用 `TestSSOClaimNamesAcceptCasdoorPascalCase`
    同类的用例先覆盖再上线。
 

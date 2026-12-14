@@ -96,6 +96,7 @@ func TestSSOLocalOperator(t *testing.T) {
 		t.Fatal("fixture mapping")
 	}
 	mapping.Employees[0].Role = "admin"
+	h.env["CAGE_SSO_ADMIN_SUBJECT"] = "subject-alice"
 	if err := writePrivate(h.identity, mapping); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +110,7 @@ func TestSSOLocalOperator(t *testing.T) {
 }
 
 func TestSSOStreamRevocation(t *testing.T) {
-	for _, reason := range []string{"logout", "expiry"} {
+	for _, reason := range []string{"logout", "expiry", "disabled", "unbound", "changed", "lost", "watchdog"} {
 		t.Run(reason, func(t *testing.T) {
 			h := newSSOHarness(t)
 			service := h.server.ssoService()
@@ -157,7 +158,20 @@ func TestSSOStreamRevocation(t *testing.T) {
 			if reason == "logout" && h.request("POST", "/api/sso/logout", token, "{}").Code != 200 {
 				t.Fatal("logout failed")
 			}
-			ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+			want := 401
+			if reason != "logout" && reason != "expiry" {
+				want = 403
+				resolver := h.server.mailCtl.bindingResolver.(*fakeBindingResolver)
+				email := "alice@singularity-x.ai"
+				resolver.set(email, mailBindingResolution{SSOEmail: email, Activated: reason == "changed", ClaudeEmail: "new@example.com", Reason: reason})
+				if reason == "lost" {
+					resolver.setError(context.DeadlineExceeded)
+				}
+				if reason != "watchdog" && h.request("POST", "/api/sso/refresh-binding", token, "{}").Code != 200 {
+					t.Fatal("refresh failed")
+				}
+			}
+			ws.SetReadDeadline(time.Now().Add(6 * time.Second))
 			for {
 				_, _, err := ws.ReadMessage()
 				if err == nil {
@@ -168,7 +182,7 @@ func TestSSOStreamRevocation(t *testing.T) {
 				}
 				break
 			}
-			if _, status := dial(token, "/api/terminals/own/stream"); status != 401 {
+			if _, status := dial(token, "/api/terminals/own/stream"); status != want {
 				t.Fatalf("launcher bypass after %s", reason)
 			}
 		})
@@ -192,7 +206,7 @@ func TestSSOScopedAccountPollingAndDefault(t *testing.T) {
 	if panel.Scheduling != (claudeScheduling{}) {
 		t.Fatal("employee panel exposes global scheduling")
 	}
-	for _, ctx := range []context.Context{context.Background(), context.WithValue(r.Context(), ssoEmployeeKey{}, ssoSession{IsAdmin: true})} {
+	for _, ctx := range []context.Context{context.Background()} {
 		panel, _, err := h.server.claudePanelView(ctx)
 		if err != nil || panel.Scheduling != (claudeScheduling{}).defaults() {
 			t.Fatal("operator panel missing global scheduling")

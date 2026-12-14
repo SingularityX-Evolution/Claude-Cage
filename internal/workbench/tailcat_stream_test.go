@@ -21,7 +21,7 @@ func writeTailcatTestCreds(t *testing.T, dir string) (keyFile, addrFile string) 
 	t.Helper()
 	keyFile = filepath.Join(dir, "client.private.json")
 	addrFile = filepath.Join(dir, "mac-address.txt")
-	if err := os.WriteFile(keyFile, []byte(`{"privateKey":"test-placeholder"}`), 0o600); err != nil {
+	if err := os.WriteFile(keyFile, []byte(`{"Private":"privkey:`+strings.Repeat("ab", 32)+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(addrFile, []byte("tcTestPeerAddress1234567890abcdef\n"), 0o600); err != nil {
@@ -201,11 +201,11 @@ func TestMailStreamBackfillRealtimeAndRestartPersistence(t *testing.T) {
 	if err := stream.syncAllCatchup(t.Context()); err != nil {
 		t.Fatalf("initial backfill failed: %v", err)
 	}
-	msgs := store.list(accountID)
+	msgs := store.forRecipient(recipient).list(accountID)
 	if len(msgs) != 1 || msgs[0].ID != sha1 {
 		t.Fatalf("unexpected backfilled messages: %+v", msgs)
 	}
-	emlPath := filepath.Join(profile, mailMessageDirName, mailMessagesDirName, accountID, sha1+".eml")
+	emlPath := filepath.Join(profile, mailMessageDirName, mailMessagesDirName, mailboxPartition(recipient), accountID, sha1+".eml")
 	info, err := os.Lstat(emlPath)
 	if err != nil {
 		t.Fatalf("eml missing: %v", err)
@@ -236,7 +236,7 @@ func TestMailStreamBackfillRealtimeAndRestartPersistence(t *testing.T) {
 	if snap := restarted.snapshot(); snap.Status != "connected" || snap.LastSeq != 2 {
 		t.Fatalf("unexpected status after recovery: %+v", snap)
 	}
-	msgs = store.list(accountID)
+	msgs = store.forRecipient(recipient).list(accountID)
 	if len(msgs) != 2 {
 		t.Fatalf("expected 2 messages after realtime sync, got %d", len(msgs))
 	}
@@ -282,10 +282,10 @@ func TestMailCrossEmployeeIsolationReturns403AndHidesUnassigned(t *testing.T) {
 	shaA := rawTestDigest(rawA)
 	shaB := rawTestDigest(rawB)
 	msgStore := newMailMessageStore(s.profile)
-	if _, err := msgStore.writeOriginal(accA, shaA, rawA); err != nil {
+	if _, err := msgStore.forRecipient("alpha@nadiguamusang.com").writeOriginal(accA, shaA, rawA); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := msgStore.writeOriginal(accB, shaB, rawB); err != nil {
+	if _, err := msgStore.forRecipient("beta@nadiguamusang.com").writeOriginal(accB, shaB, rawB); err != nil {
 		t.Fatal(err)
 	}
 

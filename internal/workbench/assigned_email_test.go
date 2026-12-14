@@ -68,11 +68,13 @@ func TestAssignedEmailUnloggedAccountAndRBACIsolation(t *testing.T) {
 	h.server.rememberLoginTab("tab-bob", ssoTestAccountB)
 	snapshot := []byte(`{"active":"tab-alice","tabs":[{"id":"tab-alice","kind":"web","login":true,"incognito":true},{"id":"tab-bob","kind":"web","login":true,"incognito":true},{"id":"tab-generic","kind":"web","login":true,"incognito":true}]}`)
 
-	aliceSession := ssoSession{
-		Subject:       "subject-alice",
-		Email:         "alice@singularity-x.ai",
-		EmailVerified: true,
-		Accounts:      map[string]string{ssoTestAccountA: "alice+claude@singularity-x.ai"},
+	aliceSession, ok := h.server.ssoService().sessions.get(aliceToken)
+	if !ok {
+		t.Fatal("missing fixture session")
+	}
+	aliceSession, activation := h.server.syncSessionWithActivation(t.Context(), aliceToken, aliceSession, false)
+	if !activation.Activated {
+		t.Fatal("missing activation")
 	}
 	aliceCtx := context.WithValue(context.Background(), ssoEmployeeKey{}, aliceSession)
 	mapped, err := h.server.browserStateForHostContext(aliceCtx, snapshot)

@@ -173,23 +173,9 @@ export const RemoteView = forwardRef(function RemoteView(
               return client.cageRunInput(() => prepared.send({ text })).finally(() => prepared.dispose());
             },
             pasteNativeText: async text => {
-              // Strictly native VNC/X11 clipboard + Ctrl+V keystrokes; never CDP or DOM injection.
-              try {
-                await client.cagePasteText(text);
-                return true;
-              } catch (err) {
-                if (current.current.systemClipboard && window.cageSharedClipboardActive && typeof window.cageSyncClipboard === "function") {
-                  await window.cageSyncClipboard();
-                  await client.cageRunInput(async sendKey => {
-                    await sendKey(0xffe3, "ControlLeft", true);
-                    await sendKey(0x76, "KeyV", true);
-                    await sendKey(0x76, "KeyV", false);
-                    await sendKey(0xffe3, "ControlLeft", false);
-                  });
-                  return true;
-                }
-                throw err;
-              }
+              // cagePasteText owns both the transfer and its fenced keystrokes.
+              // A failed transfer must never fall back to pasting stale text.
+              return (await client.cagePasteText(text)) !== false;
             },
             runKeyAction: action => client.cageRunInput(action),
           }, container, {

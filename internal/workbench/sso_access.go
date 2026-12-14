@@ -13,7 +13,7 @@ type ssoEmployeeKey struct{}
 // including hijacked WebSockets, and never converts it into a local operator.
 func scopedEmployee(ctx context.Context) (ssoSession, bool) {
 	employee, ok := ctx.Value(ssoEmployeeKey{}).(ssoSession)
-	return employee, ok && !employee.IsAdmin
+	return employee, ok
 }
 
 func publicSSORequest(r *http.Request) bool {

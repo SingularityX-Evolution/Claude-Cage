@@ -250,6 +250,11 @@ func (s *Server) boundGuestAccount(id, subject string) (*claudeAccount, error) {
 }
 
 func (s *Server) prepareAccountRoute(ctx context.Context, a claudeAccount) error {
+	if a.BoundMailbox != "" {
+		if err := s.validateEmployeeEnvironment(&a); err != nil {
+			return err
+		}
+	}
 	if a.Environment != nil && a.Environment.RequireProxy {
 		if err := s.checkAccountBrowserNode(ctx, a.ProxyNodeID); err != nil {
 			return err

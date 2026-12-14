@@ -296,7 +296,7 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 			return err
 		}
 		defer s.account.lock()
-		if svc := s.ssoService(); svc.config.enabled && svc.configErr == "" && svc.identityErr == "" {
+		if svc := s.ssoService(); svc.config.enabled && svc.configErr == "" {
 			if err := s.ensureSSOAccountUnlocked(); err != nil && !errors.Is(err, errSSOMigrationRequired) {
 				return err
 			}
@@ -676,7 +676,7 @@ func (s *Server) handler() http.Handler {
 				http.Error(w, "请先使用飞书登录", http.StatusUnauthorized)
 				return
 			}
-			if s.remoteBindingActive() {
+			{
 				cookieVal := ""
 				if cookie, err := r.Cookie(s.ssoCookieName()); err == nil {
 					cookieVal = cookie.Value
@@ -689,11 +689,21 @@ func (s *Server) handler() http.Handler {
 				}
 			}
 			_, pattern := mux.Handler(r)
-			if !session.IsAdmin && (r.URL.RawPath != "" || !employeeRoutes[pattern]) {
+			adminRoute := session.IsAdmin && (pattern == "GET /api/team-environment" || pattern == "POST /api/team-environment" || pattern == "GET /api/settings" || pattern == "POST /api/account/{action}")
+			if r.URL.RawPath != "" || (!employeeRoutes[pattern] && !adminRoute) {
 				employeeDenied(w)
 				return
 			}
 			ctx, cancel := context.WithCancel(context.WithValue(r.Context(), ssoEmployeeKey{}, session))
+			if session.binding != nil && r.URL.Path != "/api/sso/refresh-binding" {
+				stopBinding := context.AfterFunc(session.binding, cancel)
+				defer stopBinding()
+				if session.binding.Err() != nil {
+					cancel()
+					writeClaudeNotActivated(w, claudeActivationView{Status: "disabled"})
+					return
+				}
+			}
 			stop := context.AfterFunc(session.lifetime, cancel)
 			defer func() { stop(); cancel() }()
 			r = r.WithContext(ctx)

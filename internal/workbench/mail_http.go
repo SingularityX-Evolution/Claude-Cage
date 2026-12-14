@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -59,8 +61,20 @@ func (s *Server) newMailController() *mailController {
 				client.http.Transport = routes.transport(routes.mail, tailcatMailRemotePort)
 				controller.configured = true
 			}
+		} else if ssoConfigured(lookup) {
+			controller.configErr = "员工邮箱必须使用 Tailcat"
 		} else {
 			controller.configured = true
+		}
+		if controller.configured && ssoConfigured(lookup) {
+			// A stolen MailWatch bearer alone must not be able to mint employee grants.
+			key, err := tailcatContents(filepath.Join(profile, "binding-resolver.key"))
+			if err != nil || len(key) != 32 {
+				controller.configErr = "缺少有效的员工身份签名密钥"
+				controller.configured = false
+			} else {
+				client.resolverKey = key
+			}
 		}
 		if controller.configured {
 			controller.realtime = true
@@ -75,7 +89,7 @@ func (s *Server) newMailController() *mailController {
 			controller.identityErr = err.Error()
 		}
 	} else {
-		controller.identities = mapping.Accounts
+		controller.identities = maps.Clone(mapping.Accounts)
 		controller.testAccounts = mapping.TestAccounts
 	}
 	enabled, _ := lookup(mailTestEntryEnv)
@@ -87,11 +101,13 @@ func (s *Server) newMailController() *mailController {
 		}
 	}
 	if controller.configured && controller.streamService != nil && controller.identityErr == "" {
-		for id, recipient := range controller.identities {
-			if controller.testAccounts[id] && !controller.testEntry {
-				continue
+		if !ssoConfigured(lookup) {
+			for id, recipient := range controller.identities {
+				if controller.testAccounts[id] && !controller.testEntry {
+					continue
+				}
+				controller.streams[id] = newMailAccountStream(profile, id, recipient, controller.streamService, controller.messages)
 			}
-			controller.streams[id] = newMailAccountStream(profile, id, recipient, controller.streamService, controller.messages)
 		}
 		controller.active = func(id string) bool { _, err := s.mailAccount(id); return err == nil }
 	}
@@ -142,10 +158,19 @@ func (c *mailController) bindDynamic(ctx context.Context, profile, accountID, re
 	var startStream *mailAccountStream
 	if c.configured && c.streamService != nil {
 		existing, ok := c.streams[accountID]
-		if ok && sameMailbox(existing.recipient, normRecipient) {
+		epoch, _ := ctx.(*bindingEpoch)
+		if ok && sameMailbox(existing.recipient, normRecipient) && existing.getSSOEmail() == ssoEmail && existing.epoch == epoch {
 			existing.setSSOEmail(ssoEmail)
 		} else {
 			stream := newMailAccountStream(profile, accountID, normRecipient, c.streamService, c.messages)
+			if ok && existing.stop != nil {
+				existing.stop()
+				if existing.epoch != nil && existing.epoch != epoch {
+					existing.epoch.revoke()
+				}
+			}
+			stream.life, stream.stop = context.WithCancel(ctx)
+			stream.epoch = epoch
 			stream.setSSOEmail(ssoEmail)
 			c.streams[accountID] = stream
 			if c.running && c.runCtx != nil {
@@ -198,7 +223,7 @@ func (c *mailController) run(ctx context.Context) {
 		wg.Wait()
 		return
 	}
-	if c.tasks == nil {
+	if c.realtime || c.tasks == nil {
 		return
 	}
 	c.tasks.run(ctx)
@@ -261,13 +286,8 @@ func (s *Server) assignedMailboxForContext(ctx context.Context, accountID string
 		if !session.authorized(accountID) || !sameMailbox(session.mailbox(accountID), recipient) {
 			return ""
 		}
-		if !s.remoteBindingActive() {
-			if sso := s.ssoService(); sso != nil && sso.identities != nil {
-				identity, ok := sso.identities.find(session.Subject, session.Email, true)
-				if !ok || (identity.Email != "" && !strings.EqualFold(identity.Email, session.Email)) {
-					return ""
-				}
-			}
+		if ssoConfigured(s.lookupEnv) && (!s.remoteBindingActive() || session.binding == nil || session.binding.Err() != nil) {
+			return ""
 		}
 	}
 	return strings.ToLower(recipient)
@@ -375,13 +395,8 @@ func (s *Server) scopedMailAccount(r *http.Request, id string) bool {
 	if !session.authorized(id) || !sameMailbox(session.mailbox(id), recipient) {
 		return false
 	}
-	if !s.remoteBindingActive() {
-		if sso := s.ssoService(); sso != nil && sso.identities != nil {
-			identity, ok := sso.identities.find(session.Subject, session.Email, true)
-			if !ok || (identity.Email != "" && !strings.EqualFold(identity.Email, session.Email)) {
-				return false
-			}
-		}
+	if ssoConfigured(s.lookupEnv) && (!s.remoteBindingActive() || session.binding == nil || session.binding.Err() != nil) {
+		return false
 	}
 	return true
 }
@@ -394,6 +409,20 @@ func (s *Server) mailAccountRoute(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+// Pin all reads to the authorized snapshot, including across a concurrent rebind.
+func (c *mailController) recipient(r *http.Request, id string) string {
+	if session, ok := r.Context().Value(ssoEmployeeKey{}).(ssoSession); ok {
+		return session.mailbox(id)
+	}
+	return c.identityFor(id)
+}
+func (c *mailController) inbox(r *http.Request, id string) *mailMessageStore {
+	if _, ok := r.Context().Value(ssoEmployeeKey{}).(ssoSession); ok || c.realtime {
+		return c.messages.forRecipient(c.recipient(r, id))
+	}
+	return c.messages
 }
 
 func (s *Server) mailState(w http.ResponseWriter, r *http.Request) {
@@ -422,14 +451,14 @@ func (s *Server) mailState(w http.ResponseWriter, r *http.Request) {
 			AccountID:   account.ID,
 			Label:       mailAccountLabel(account),
 			Number:      account.Number,
-			Mailbox:     controller.identityFor(account.ID),
+			Mailbox:     controller.recipient(r, account.ID),
 			TestAccount: controller.testAccounts[account.ID],
-			Messages:    controller.messages.list(account.ID),
+			Messages:    controller.inbox(r, account.ID).list(account.ID),
 		}
 		controller.mu.RLock()
 		stream, ok := controller.streams[account.ID]
 		controller.mu.RUnlock()
-		if ok {
+		if ok && sameMailbox(stream.recipient, state.Mailbox) {
 			snap := stream.snapshot()
 			state.SyncStatus = snap.Status
 			state.SyncError = snap.Error
@@ -440,7 +469,7 @@ func (s *Server) mailState(w http.ResponseWriter, r *http.Request) {
 			state.SyncStatus = "unconfigured"
 		}
 		if !controller.realtime && controller.tasks != nil {
-			if task, ok := controller.tasks.state(account.ID); ok {
+			if task, ok := controller.tasks.state(account.ID); ok && sameMailbox(task.Recipient, state.Mailbox) {
 				state.Task = &task
 			}
 		}
@@ -505,7 +534,7 @@ func (s *Server) mailCreateTask(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "测试账号不能用于生产邮件任务", http.StatusForbidden)
 		return
 	}
-	mailbox := controller.identities[accountID]
+	mailbox := controller.recipient(r, accountID)
 	if mailbox == "" {
 		http.Error(w, "该账号尚未分配接收邮箱，请联系管理员", http.StatusForbidden)
 		return
@@ -561,7 +590,7 @@ func (s *Server) mailCreateTestTask(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "该账号不是服务端配置的测试账号", http.StatusForbidden)
 		return
 	}
-	recipient := controller.identities[input.AccountID]
+	recipient := controller.recipient(r, input.AccountID)
 	if recipient == "" {
 		http.Error(w, "测试账号尚未分配服务端收件邮箱", http.StatusForbidden)
 		return
@@ -652,7 +681,12 @@ func (s *Server) mailRetrySync(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), mailSyncRequestTimeout)
 	defer cancel()
 	if controller.realtime {
+		controller.mu.RLock()
 		stream, ok := controller.streams[accountID]
+		controller.mu.RUnlock()
+		if ok && (!sameMailbox(stream.recipient, controller.recipient(r, accountID)) || stream.life != nil && stream.life.Err() != nil) {
+			ok = false
+		}
 		if !ok {
 			http.Error(w, "该账号尚未分配接收邮箱", http.StatusForbidden)
 			return
@@ -683,7 +717,7 @@ func (s *Server) mailMessageDetail(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	message, err := s.mailController().messages.read(accountID, messageID)
+	message, err := s.mailController().inbox(r, accountID).read(accountID, messageID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -724,7 +758,7 @@ func (s *Server) mailOpenLink(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "只能打开邮件中的普通网页链接", http.StatusBadRequest)
 		return
 	}
-	message, err := s.mailController().messages.read(accountID, messageID)
+	message, err := s.mailController().inbox(r, accountID).read(accountID, messageID)
 	if err != nil {
 		http.Error(w, "未找到这封邮件", http.StatusNotFound)
 		return
@@ -784,6 +818,9 @@ func (s *Server) openMailLinkInBrowser(parent context.Context, accountID, link s
 	account, err := s.accountForRoute(accountID)
 	if err != nil {
 		return nil, err
+	}
+	if account.Source == "managed" && account.ProxyNodeID == "" {
+		return nil, errors.New("账号需要独立代理网络")
 	}
 	input := map[string]string{"url": link, "account": account.ID}
 	if env := account.Environment; env != nil {

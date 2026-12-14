@@ -303,3 +303,10 @@ func (s *Server) teamEnvironmentPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonReply(w, next)
 }
+
+func (s *Server) validateEmployeeEnvironment(a *claudeAccount) error {
+	if a.Environment == nil || !a.Environment.RequireProxy || a.Environment.validate(a.ProxyNodeID) != nil {
+		return errors.New("员工账号需要有效的专属代理节点")
+	}
+	return cage.ValidateEmployeeNode(s.configPath, a.ProxyNodeID)
+}

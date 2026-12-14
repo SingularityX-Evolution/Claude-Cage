@@ -537,7 +537,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         loading.textColor = .labelColor
     }
     private func presentNavigationError(_ error: Error) {
-        CageDiagnostics.record("Workbench navigation failed: \(error)")
+        CageDiagnostics.record("Workbench navigation failed: \((error as NSError).code)")
         let failure = error as NSError
         switch failure.code {
         case NSURLErrorTimedOut: showError(CageLanguage.text("打开工作台失败：等待本机后台响应超时。请点击“重试连接”；仍失败时请保留此错误提示并反馈给维护者。后台任务不会因此自动结束。"))
@@ -549,20 +549,19 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
     private func isExpectedWorkbenchURL(_ url: URL) -> Bool {
         url.scheme?.lowercased() == "http" && url.host?.lowercased() == "localhost" && url.port == expectedPort
     }
+    private var handedOff: (url: URL, time: TimeInterval)?
     private func shouldIgnoreNavigationFailure(_ error: Error, webView: WKWebView) -> Bool {
         let failure = error as NSError
         if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return true }
         if failure.domain == "WebKitErrorDomain" && failure.code == 102 {
-            let failingURL = failure.userInfo["NSErrorFailingURLKey"] as? URL
-            if webView.url != nil || failingURL.map({ !isExpectedWorkbenchURL($0) }) ?? true {
-                CageDiagnostics.record("Ignoring WebKitErrorDomain 102 frame load interruption on non-initial or external navigation")
-                return true
-            }
+            defer { handedOff = nil }
+            return CageProfile.matchesHandoff(failure, handedOff: handedOff, now: ProcessInfo.processInfo.systemUptime)
         }
         return false
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
+        handedOff = nil
         loading.isHidden = true; retry.isHidden = true; completeUpdateButton.isHidden = true; existingEnvironmentButton.isHidden = true; webView.isHidden = false; window.makeFirstResponder(webView); publishWindowVisibility()
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -595,10 +594,11 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             decisionHandler(.allow); return
         }
         let scheme = url.scheme?.lowercased()
-        if (scheme == "lark" || scheme == "feishu"),
-           let mainURL = webView.url, mainURL.scheme?.lowercased() == "https",
-           CageProfile.isAllowedSSOHost(mainURL.host) {
-            NSWorkspace.shared.open(url)
+        let source = navigationAction.sourceFrame
+        if CageProfile.permitsHandoff(url, from: source.request.url, current: webView.url,
+                                      main: source.isMainFrame, clicked: navigationAction.navigationType == .linkActivated),
+           NSWorkspace.shared.open(url) {
+            handedOff = (url, ProcessInfo.processInfo.systemUptime)
             decisionHandler(.cancel); return
         }
         let isMainFrame = navigationAction.targetFrame?.isMainFrame == true

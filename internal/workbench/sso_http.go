@@ -80,11 +80,6 @@ func (s *Server) ssoStatus(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, view)
 		return
 	}
-	if service.identityErr != "" {
-		view.ConfigError = service.identityErr
-		jsonReply(w, view)
-		return
-	}
 	session, ok := s.ssoEmployeeSession(r)
 	if !ok {
 		jsonReply(w, view)
@@ -109,10 +104,6 @@ func (s *Server) ssoLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	returnPath := safeSSOReturnPath(r.URL.Query().Get("return"))
 	if service.configErr != "" {
-		s.redirectSSOError(w, r, returnPath, "config")
-		return
-	}
-	if service.identityErr != "" {
 		s.redirectSSOError(w, r, returnPath, "config")
 		return
 	}
@@ -178,7 +169,7 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 		s.redirectSSOError(w, r, pending.returnPath, "denied")
 		return
 	}
-	if service.configErr != "" || service.identityErr != "" {
+	if service.configErr != "" {
 		s.redirectSSOError(w, r, pending.returnPath, "config")
 		return
 	}
@@ -223,46 +214,30 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 		s.redirectSSOError(w, r, pending.returnPath, "domain")
 		return
 	}
-	var employee ssoEmployeeIdentity
-	var found bool
-	if service.identities != nil {
-		employee, found = service.identities.find(subject, email, verified)
-	}
-	remoteBinding := s.remoteBindingActive()
-	if !remoteBinding && (!found || len(employee.Accounts) == 0) {
-		http.Error(w, "未分配工作台账号，请联系管理员", http.StatusForbidden)
+	if !verified || !validMailbox(email) {
+		http.Error(w, "需要验证员工邮箱", http.StatusForbidden)
 		return
 	}
-	if remoteBinding && (!verified || !validMailbox(email)) {
-		http.Error(w, "未分配工作台账号，请联系管理员", http.StatusForbidden)
-		return
-	}
-	var accounts map[string]string
-	if remoteBinding {
-		// Remote mac-mini binding resolver is authoritative; never seed from local files.
-		accounts = map[string]string{}
-	} else {
-		accounts = employee.authorizedAccounts()
-	}
+	// Operator privileges come from a separately provisioned OIDC subject,
+	// never from the legacy mailbox file.
+	adminSubject, _ := s.lookupEnv("CAGE_SSO_ADMIN_SUBJECT")
 	merged := mergeSSOClaims(claims, userinfo)
 	session := ssoSession{
 		Subject:       subject,
-		Email:         firstNonEmpty(email, canonicalEmployeeEmail(employee.Email)),
-		DisplayName:   firstNonEmpty(employee.DisplayName, claimsString(merged, "displayName", "DisplayName", "name", "Name")),
+		Email:         canonicalEmployeeEmail(email),
+		DisplayName:   claimsString(merged, "displayName", "DisplayName", "name", "Name"),
 		Title:         claimsString(merged, "title", "Title"),
 		Tag:           claimsString(merged, "tag", "Tag"),
-		IsAdmin:       found && employee.Role == "admin",
+		IsAdmin:       adminSubject != "" && subject == adminSubject,
 		EmailVerified: verified,
-		Accounts:      accounts,
+		Accounts:      map[string]string{},
 	}
 	token := service.sessions.create(session)
 	if token == "" {
 		http.Error(w, "登录人数已达上限，请稍后重试", http.StatusServiceUnavailable)
 		return
 	}
-	if remoteBinding {
-		_, _ = s.syncSessionWithActivation(ctx, token, session, true)
-	}
+	_, _ = s.syncSessionWithActivation(ctx, token, session, true)
 	s.setSSOCookie(w, r, token)
 	http.Redirect(w, r, pending.returnPath, http.StatusFound)
 }

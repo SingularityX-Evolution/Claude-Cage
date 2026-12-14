@@ -241,13 +241,13 @@ func TestTailcatAutoGeneratesDistinctPerProfileDeviceKeys(t *testing.T) {
 	}
 }
 
-func TestTailcatKeyLockPreventsDuplicateForwardersAndProbesActivePort(t *testing.T) {
+func TestTailcatKeyLockPreventsDuplicateForwardersAndRejectsExternalLease(t *testing.T) {
 	dir := t.TempDir()
 	spawnLog := filepath.Join(dir, "spawns.log")
 	fakeBin := writeFakeTailcatBin(t, dir, spawnLog)
 
 	keyPath := filepath.Join(dir, tailcatDeviceKeyFile)
-	if err := os.WriteFile(keyPath, []byte(`{"Private":"privkey:test","Public":"nodekey:test"}`), 0o600); err != nil {
+	if err := os.WriteFile(keyPath, []byte(`{"Private":"privkey:`+strings.Repeat("ab", 32)+`","Public":"nodekey:test"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	peerA := "tcTestGatewayPeerA1234567890abcdef"
@@ -262,7 +262,7 @@ func TestTailcatKeyLockPreventsDuplicateForwardersAndProbesActivePort(t *testing
 	defer cancelLife()
 
 	// 1. Concurrent ensurePort from two independent managers sharing the same key & same peer
-	//    must spawn EXACTLY ONE tailcat forward process and safely reuse the probed loopback port.
+	//    must spawn EXACTLY ONE tailcat forward process and reject cross-controller reuse.
 	var wg sync.WaitGroup
 	addrs := make([]string, 2)
 	errs := make([]error, 2)
@@ -277,11 +277,12 @@ func TestTailcatKeyLockPreventsDuplicateForwardersAndProbesActivePort(t *testing
 	}
 	wg.Wait()
 
-	if errs[0] != nil || errs[1] != nil {
-		t.Fatalf("concurrent same-peer ensurePort failed: err0=%v err1=%v", errs[0], errs[1])
+	if errs[0] != nil {
+		errs[0], errs[1] = errs[1], errs[0]
+		addrs[0], addrs[1] = addrs[1], addrs[0]
 	}
-	if addrs[0] == "" || addrs[0] != addrs[1] {
-		t.Fatalf("expected both managers to share the same active loopback port, got %q and %q", addrs[0], addrs[1])
+	if errs[0] != nil || !errors.Is(errs[1], errTailcatKeyBusy) || addrs[1] != "" {
+		t.Fatalf("external lease reused: %v", errs)
 	}
 	if got := countFakeSpawns(t, spawnLog); got != 1 {
 		t.Fatalf("expected exactly 1 tailcat forward process for shared key, got %d", got)
@@ -318,7 +319,9 @@ func TestTailcatKeyLockPreventsDuplicateForwardersAndProbesActivePort(t *testing
 	mgr3.close()
 
 	// 4. External process holding <key>.lock with no healthy lease must fail closed with 0 new spawns.
-	extLock, err := openTailcatLockFile(keyPath)
+	data, _ := tailcatContents(keyPath)
+	identity, _ := tailcatIdentity(data)
+	extLock, err := lockTailcatIdentity(identity)
 	if err != nil {
 		t.Fatal(err)
 	}

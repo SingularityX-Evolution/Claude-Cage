@@ -22,10 +22,10 @@ Only the host `cage serve` process reads these environment variables:
 | `CAGE_TAILCAT_KEY_FILE` | Optional override path to an explicit `0600` Tailcat client private key JSON. Leave unset in standard multi-employee desktop deployments so each profile automatically generates and persists its own unique `0600` `<profile>/tailcat-device.private.json` key. |
 | `CAGE_TAILCAT_MAIL_HOST` | Optional override for the private mail service hostname (default `mailwatch.mini.tailcat`). |
 | `CAGE_TAILCAT_CLASH_HOST` | Optional override for the private Clash subscription hostname (default `clashsub.mini.tailcat`). |
-| `LOCAL_MAIL_WATCH_BASE_URL` | Set to `http://mailwatch.mini.tailcat` (or `http://127.0.0.1:<port>` for local single-host tests). |
+| `LOCAL_MAIL_WATCH_BASE_URL` | Set to `http://mailwatch.mini.tailcat` (loopback is only for local tests with SSO disabled). |
 | `LOCAL_MAIL_WATCH_TOKEN` | Service-to-service bearer token (never sent to the UI, logs, or guest). |
 
-### Per-device WireGuard keys and `<key_file>.lock` anti-kicking protection
+### Per-device WireGuard keys and locking
 
 Sharing a single WireGuard client `nodekey` across two concurrent `tailcat`
 processes (for example, an operator's personal SSH tunnel agent and a Cage
@@ -37,21 +37,15 @@ handshake thrashing. To prevent this by construction:
    profile and persists a unique `0600` key at
    `<profile>/tailcat-device.private.json`. Never bundle or share an operator's
    SSH client key across employee devices.
-2. **Exclusive `<key_file>.lock` + active port probe**: Before starting
-   `tailcat forward --bind=127.0.0.1 <peer> 0:18746 0:18444`, the controller
-   acquires an exclusive OS file lock on `<key_file>.lock`. Two `tailcat`
-   processes can never run concurrently with the same private key on the same
-   host:
-   - If another live process already holds `<key_file>.lock` for the exact same
-     peer (matched by SHA-256 hash, never storing raw `tc...` addresses in the
-     lock file) and its advertised loopback listener passes a live TCP probe,
-     the caller safely reuses that active port without spawning a duplicate
-     process.
-   - If `<key_file>.lock` is held for a different peer or no healthy listener
-     is available, the dial fails closed (`Tailcat key is already in use by
-     another process`).
+2. **Identity lock**. The key-file lock serializes key generation. Before
+   forwarding, Cage derives the public identity from the private key and locks
+   it under `~/.cage-tailcat-locks/`. Copies of a key contend on the same lock
+   for that user. An external controller holding it causes admission to fail.
+   Only the controller's own forward can be reused. On macOS, Cage also
+   matches the accepted TCP socket to the child PID before sending headers.
 3. **Strict file validation**: Both the peer address file and the client key
-   file must be absolute, non-symlink, regular `0600` files. If validation
+   file must be absolute, single-link, non-symlink, regular `0600` files
+   owned by the service user in an owned directory without group or world write access. If validation
    fails, requests fail closed without falling back to public DNS or host
    proxies.
 
@@ -85,7 +79,7 @@ DERP session contention:
      `~/Library/Application Support/LocalMailWatch/cage-gateway.addr`).
    - **Strictly forbids `ssh` and `no-auth-ssh`**. Security is enforced in
      depth by WireGuard PSK (`--psk=true`), `LocalMailWatch` per-service
-     `Bearer <local.key>`, single-identity `X-Cage-SSO-Email` scoping, and
+     `Bearer <local.key>`, `X-Cage-SSO-Email` and `X-Cage-Binding-Grant` checks, and
      independent `admin.key` isolation on `/admin` and `/v1/admin/*` (which
      rejects `local.key` and Cloudflare proxy headers with `403`).
 

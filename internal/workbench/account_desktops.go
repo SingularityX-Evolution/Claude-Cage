@@ -205,6 +205,16 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 			return err
 		}
 	}
+	if (action == "start" || action == "browser") && (account.Source == "managed" || account.BrowserProfile || account.Environment != nil && account.Environment.RequireProxy) {
+		if account.ProxyNodeID == "" && (!account.DesktopDedicatedNetwork || account.BrowserProfile) {
+			return errors.New("账号需要独立代理网络")
+		}
+		if account.BoundMailbox != "" {
+			if err := s.validateEmployeeEnvironment(&account); err != nil {
+				return err
+			}
+		}
+	}
 	if s.desktopAction != nil {
 		return s.desktopAction(parent, instance, account, action)
 	}
