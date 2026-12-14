@@ -122,6 +122,13 @@ esac
 		t.Fatal("verified VNC upgrade refused")
 	}
 	defer ws.Close()
+	resolver := s.mailCtl.bindingResolver.(*fakeBindingResolver)
+	resolver.setError(context.DeadlineExceeded)
+	if res := h.request("POST", "/api/sso/refresh-binding", alice, "{}"); res.Code != 200 || !strings.Contains(res.Body, `"activated":true`) {
+		t.Fatal("first timeout revoked active desktop")
+	}
+	check(alice, desktopTestPath)
+	resolver.setError(nil)
 	ws.SetReadDeadline(time.Now().Add(3 * time.Second))
 	if ws.WriteMessage(websocket.BinaryMessage, []byte("probe")) != nil {
 		t.Fatal("VNC write failed")

@@ -413,5 +413,25 @@ desktop_start "$runtime" "$unit.service" sudo systemd-run --quiet --collect --un
   --property="ExecStop=/bin/bash /usr/local/lib/desktop-finish.sh $runtime $unit.service" \
   --property=KillMode=control-group --property=PrivateTmp=yes ${props[@]+"${props[@]}"} \
   /usr/bin/dbus-run-session -- /bin/bash "$program" "$base" "$code" "$profile" "$action"
+# D-Bus can notify systemd before the session has published its sockets.
+# Bound the whole wait (including systemctl), still under the launch lock.
+# The EXIT trap stops the unit on early exit, timeout or failed isolation.
+timeout 35 bash -eu -s -- "$unit.service" "$runtime" "$profile" <<'READY' || exit 2
+while systemctl is-active --quiet "$1"; do
+  if [[ -S "$2/vnc.sock" && -s "$2/app-pid" &&
+        ( $3 != persistent || ( -S "$2/account-browser.sock" && -s "$2/account-browser-pid" ) ) ]]; then
+    app=$(<"$2/app-pid")
+    [[ $app =~ ^[1-9][0-9]*$ ]] && kill -0 "$app" || exit 1
+    if [[ $3 == persistent ]]; then
+      browser=$(<"$2/account-browser-pid")
+      [[ $browser =~ ^[1-9][0-9]*$ ]] && kill -0 "$browser" || exit 1
+    fi
+    systemctl is-active --quiet "$1" || exit 1
+    exit 0
+  fi
+  sleep .2
+done
+exit 1
+READY
 desktop_isolated || exit 2
 ok=1

@@ -340,9 +340,10 @@ func (p privateServices) transport(name, remotePort string) *http.Transport {
 	return &http.Transport{
 		// Private .tailcat routes MUST never consult HTTP_PROXY / HTTPS_PROXY / ALL_PROXY.
 		Proxy:                 nil,
+		DisableKeepAlives:     false,
 		MaxIdleConns:          8,
 		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       60 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
 		ResponseHeaderTimeout: 25 * time.Second,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			h, portNumber, err := net.SplitHostPort(address)
@@ -406,7 +407,11 @@ func (m *tailcatManager) ownsConnection(ctx context.Context, conn net.Conn, remo
 		// Inspect the actual accepted socket before the transport sends credentials.
 		check, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
-		out, err := exec.CommandContext(check, "/usr/sbin/lsof", "-nP", "-a", "-p", strconv.Itoa(m.pid), "-iTCP", "-Fn").Output()
+		_, port, err := net.SplitHostPort(addr)
+		if err != nil || port == "" || m.pid <= 0 {
+			return false
+		}
+		out, err := exec.CommandContext(check, "/usr/sbin/lsof", "-nP", "-a", "-p", strconv.Itoa(m.pid), "-iTCP:"+port, "-Fn").Output()
 		return err == nil && strings.Contains(string(out), "\nn"+addr+"->"+conn.LocalAddr().String()+"\n")
 	}
 	return processExists(m.pid)

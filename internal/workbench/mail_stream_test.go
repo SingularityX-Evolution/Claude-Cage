@@ -94,7 +94,7 @@ func TestMailRevokeBeforeCursorCommit(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			epoch := &bindingEpoch{Context: ctx, cancel: cancel, mailbox: recipient, subject: "staff@example.com", grant: "fixture", sessions: newSSOStore()}
-			token := epoch.sessions.create(ssoSession{Email: epoch.subject, EmailVerified: true, Subject: "staff"})
+			token := epoch.sessions.create(ssoSession{binding: epoch, Email: epoch.subject, EmailVerified: true, Subject: "staff"})
 			g := &grantStream{}
 			if mode != "empty" {
 				g.data = [][]byte{rawTestOriginal(recipient, "one")}

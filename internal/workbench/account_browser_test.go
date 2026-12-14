@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -298,6 +300,69 @@ func TestRevokedBindingCancelsQueuedDesktopAction(t *testing.T) {
 			}()
 			if !awaitJobIdle(t, &s.jobs).Canceled || calls.Load() != 0 {
 				t.Fatal("revoked desktop action executed")
+			}
+		})
+	}
+}
+
+func TestAccountBrowserRuntimeReadiness(t *testing.T) {
+	// Exercise the launcher from its real cleanup trap through its final gate.
+	// Model guest sockets with files and advance each poll without sleeping.
+	i := strings.LastIndex(linuxAccountDesktop, "\nok=\n")
+	if i < 0 {
+		t.Fatal("missing cleanup gate")
+	}
+	tail := strings.NewReplacer(". /usr/local/lib/desktop-start.sh", ":", "-S \"$2/", "-f \"$2/").Replace(linuxAccountDesktop[i:])
+	for _, mode := range []string{"delayed", "timeout", "exited", "dead-pid", "isolation", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			script := `set -eu
+runtime=. unit=desktop-test profile=persistent program=script base=. code=default action=start user=test
+[[ $mode != legacy ]] || profile=legacy
+props=()
+touch script
+desktop_start() { touch started; }
+sudo() { [[ "$*" == "systemctl stop desktop-test.service" ]] && touch stopped; }
+desktop_isolated() { [[ -e ready && $mode != isolation ]]; }
+timeout() {
+  [[ $1 == 35 && $2 == bash && -e started ]] || return 1
+  shift 5
+  (
+    polls=0
+    systemctl() {
+      [[ "$*" == "is-active --quiet desktop-test.service" ]] || exit 9
+      [[ $mode != exited || $polls -lt 2 ]]
+    }
+    sleep() {
+      polls=$((polls+1))
+      echo "$polls" > polls
+      case $polls in
+        1) touch vnc.sock; echo $$ > account-browser-pid;;
+        2) echo $$ > app-pid; if [[ $mode == legacy ]]; then touch ready; fi;;
+        3) if [[ $mode != timeout ]]; then touch account-browser.sock ready; fi
+           if [[ $mode == dead-pid ]]; then echo invalid > app-pid; fi;;
+        5) exit 124;;
+      esac
+    }
+    source /dev/stdin
+  )
+}
+` + tail
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(cmd.Environ(), "mode="+mode)
+			out, err := cmd.CombinedOutput()
+			success := mode == "delayed" || mode == "legacy"
+			if (err == nil) != success || (!success && cmd.ProcessState.ExitCode() != 2) {
+				t.Fatalf("readiness: %v %s", err, out)
+			}
+			exists := func(name string) bool { _, err := os.Stat(filepath.Join(cmd.Dir, name)); return err == nil }
+			if exists("script") || exists("stopped") == success {
+				t.Fatal("incorrect cleanup")
+			}
+			polls, _ := os.ReadFile(filepath.Join(cmd.Dir, "polls"))
+			want := map[string]string{"delayed": "3", "timeout": "5", "exited": "2", "dead-pid": "3", "isolation": "3", "legacy": "2"}[mode]
+			if strings.TrimSpace(string(polls)) != want {
+				t.Fatalf("polls %q, want %s", polls, want)
 			}
 		})
 	}

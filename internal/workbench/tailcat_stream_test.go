@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func writeTailcatTestCreds(t *testing.T, dir string) (keyFile, addrFile string) {
@@ -35,7 +36,7 @@ func TestTailcatPrivateServicesBypassPoisonedProxyAndFailClosed(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	t.Setenv("ALL_PROXY", "http://127.0.0.1:1")
 
-	var mailHits, clashHits atomic.Int32
+	var mailHits, clashHits, mailDials atomic.Int32
 	mailSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mailHits.Add(1)
 		if r.URL.Path == "/health" {
@@ -76,6 +77,7 @@ func TestTailcatPrivateServicesBypassPoisonedProxyAndFailClosed(t *testing.T) {
 		var d net.Dialer
 		switch {
 		case name == mailTailcatName && remotePort == tailcatMailRemotePort:
+			mailDials.Add(1)
 			return d.DialContext(ctx, "tcp", mailSrv.Listener.Addr().String())
 		case name == clashTailcatName && remotePort == tailcatClashRemotePort:
 			return d.DialContext(ctx, "tcp", clashSrv.Listener.Addr().String())
@@ -89,11 +91,17 @@ func TestTailcatPrivateServicesBypassPoisonedProxyAndFailClosed(t *testing.T) {
 	if !ctl.configured || !ctl.realtime || ctl.configErr != "" {
 		t.Fatalf("mailController not ready for tailcat: configured=%v realtime=%v err=%q", ctl.configured, ctl.realtime, ctl.configErr)
 	}
-	if err := ctl.service.Health(t.Context()); err != nil {
-		t.Fatalf("mailwatch.mini.tailcat health failed under poisoned proxy: %v", err)
+	transport := ctl.service.(*mailWatchClient).http.Transport.(*http.Transport)
+	if transport.DisableKeepAlives || transport.MaxIdleConnsPerHost < 4 || transport.IdleConnTimeout != 90*time.Second {
+		t.Fatal("unexpected private pool settings")
 	}
-	if mailHits.Load() != 1 {
-		t.Fatalf("expected 1 hit on mailwatch, got %d", mailHits.Load())
+	for range 8 {
+		if err := ctl.service.Health(t.Context()); err != nil {
+			t.Fatal("health failed under poisoned proxy")
+		}
+	}
+	if mailHits.Load() != 8 || mailDials.Load() != 1 {
+		t.Fatalf("health requests=%d dials=%d", mailHits.Load(), mailDials.Load())
 	}
 
 	// 2. Clash subscription private domain resolves over tailcat transport (18444), ignoring poisoned proxy.

@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -10,7 +11,6 @@ import (
 )
 
 const (
-	claudeActivationCacheTTL       = 4 * time.Second
 	claudeNotActivatedErrorCode    = "claude_account_not_activated"
 	claudeNotActivatedErrorMessage = "Claude 账号暂未激活，请联系管理员"
 	claudeUnreachableErrorMessage  = "暂时无法连接账号激活校验服务，请检查网络或稍后重试"
@@ -27,15 +27,32 @@ type claudeActivationView struct {
 
 // Resolve and publish one generation at a time per verified subject. A slow
 // response must never resurrect a grant superseded by a refresh.
-type ssoActivationCache struct{ subjects sync.Map }
+type ssoActivationCache struct {
+	subjects     sync.Map
+	rpcTimeout   time.Duration
+	cacheTTL     time.Duration
+	pollInterval time.Duration
+	lease        time.Duration
+	failureLimit int
+}
 
-func newSSOActivationCache() *ssoActivationCache { return &ssoActivationCache{} }
+func newSSOActivationCache() *ssoActivationCache {
+	return &ssoActivationCache{
+		rpcTimeout:   bindingRPCTimeout,
+		cacheTTL:     6 * time.Second,
+		pollInterval: 5 * time.Second,
+		lease:        20 * time.Second,
+		failureLimit: 2,
+	}
+}
 
 type bindingSlot struct {
 	sync.Mutex
-	current *bindingEpoch
-	expires time.Time
-	view    claudeActivationView
+	current           *bindingEpoch
+	expires, leaseEnd time.Time
+	watchdog          *time.Timer
+	failures          int
+	view              claudeActivationView
 }
 type bindingEpoch struct {
 	context.Context
@@ -52,7 +69,7 @@ type bindingEpoch struct {
 // for the same verified subject, and must stop at the last logout.
 func (e *bindingEpoch) liveSessionLocked() bool {
 	for _, session := range e.sessions.sessions {
-		if session.EmailVerified && sameMailbox(session.Email, e.subject) && session.lifetime.Err() == nil && e.sessions.clock().Before(session.Expires) {
+		if session.binding == e && session.EmailVerified && sameMailbox(session.Email, e.subject) && session.lifetime.Err() == nil && e.sessions.clock().Before(session.Expires) {
 			return true
 		}
 	}
@@ -67,14 +84,42 @@ func (e *bindingEpoch) revoke() {
 }
 
 func (slot *bindingSlot) revoke() {
+	if slot.watchdog != nil {
+		slot.watchdog.Stop()
+		slot.watchdog = nil
+	}
+	slot.failures = 0
+	slot.leaseEnd = time.Time{}
 	if old := slot.current; old != nil {
 		old.revoke()
 		slot.current = nil
 	}
 	slot.expires = time.Time{}
 }
+
+// The slot lock is held across RPC and provisioning. Cancel streams
+// independently of that lock, even if a resolver ignores its deadline.
+// If Stop loses the race, never renew that generation.
+func (slot *bindingSlot) renewLease(deadline time.Time) bool {
+	if slot.watchdog != nil && !slot.watchdog.Stop() {
+		return false
+	}
+	epoch := slot.current
+	slot.failures = 0
+	slot.leaseEnd = deadline
+	slot.watchdog = time.AfterFunc(time.Until(deadline), func() {
+		epoch.cancel()
+		slot.Lock()
+		defer slot.Unlock()
+		if slot.current == epoch {
+			slot.revoke()
+		}
+	})
+	return true
+}
+
 func (s *Server) watchBinding(slot *bindingSlot, epoch *bindingEpoch, email string) {
-	timer := time.NewTicker(3 * time.Second)
+	timer := time.NewTicker(s.ssoService().activations.pollInterval)
 	defer timer.Stop()
 	for {
 		select {
@@ -82,7 +127,7 @@ func (s *Server) watchBinding(slot *bindingSlot, epoch *bindingEpoch, email stri
 			return
 		case <-timer.C:
 			slot.Lock()
-			if slot.current != epoch {
+			if slot.current != epoch || epoch.Err() != nil {
 				slot.Unlock()
 				return
 			}
@@ -94,7 +139,7 @@ func (s *Server) watchBinding(slot *bindingSlot, epoch *bindingEpoch, email stri
 				slot.Unlock()
 				return
 			}
-			s.resolveLocked(epoch, slot, email, true)
+			s.resolveLocked(epoch, slot, email, true, epoch)
 			slot.Unlock()
 		}
 	}
@@ -112,10 +157,14 @@ func (s *Server) remoteBindingActive() bool {
 	return s.remoteBindingResolver() != nil
 }
 
-func (s *Server) resolveLocked(ctx context.Context, slot *bindingSlot, email string, force bool) claudeActivationView {
+func (s *Server) resolveLocked(ctx context.Context, slot *bindingSlot, email string, force bool, verified *bindingEpoch) claudeActivationView {
+	policy := s.ssoService().activations
 	now := time.Now()
 	resolver := s.remoteBindingResolver()
-	if validMailbox(email) && !force && resolver != nil && slot.current != nil && slot.current.Err() == nil && now.Before(slot.expires) {
+	if slot.current != nil && (slot.current.Err() != nil || !now.Before(slot.leaseEnd)) {
+		slot.revoke()
+	}
+	if validMailbox(email) && !force && resolver != nil && slot.current != nil && verified == slot.current && now.Before(slot.expires) {
 		return slot.view
 	}
 	view := claudeActivationView{SSOEmail: email, CheckedAt: now.UTC().Format(time.RFC3339), Status: "unreachable", Error: claudeUnreachableErrorMessage}
@@ -123,9 +172,33 @@ func (s *Server) resolveLocked(ctx context.Context, slot *bindingSlot, email str
 		slot.revoke()
 		return view
 	}
-	call, cancel := context.WithTimeout(ctx, 2*time.Second)
+	deadline := now.Add(policy.rpcTimeout)
+	if slot.current != nil && slot.leaseEnd.Before(deadline) {
+		deadline = slot.leaseEnd
+	}
+	call, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	res, err := resolver.ResolveBinding(call, email)
+	now = time.Now()
+	if slot.current != nil && (slot.current.Err() != nil || !now.Before(slot.leaseEnd)) {
+		slot.revoke()
+		return view
+	}
+	// Only a previously verified session of this generation can use grace.
+	// Neither a new login nor a forced job/grant recheck gets stale authority.
+	if slot.current != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errMailWatchUnavailable)) {
+		slot.failures++
+		if slot.failures >= policy.failureLimit {
+			slot.revoke()
+		} else if verified == slot.current {
+			return slot.view
+		}
+		return view
+	}
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		// A disconnected caller provides no evidence about other sessions.
+		return view
+	}
 	if err != nil || call.Err() != nil || !sameMailbox(res.SSOEmail, email) || (res.Activated && (!validMailbox(res.ClaudeEmail) || res.Grant == "")) {
 		slot.revoke()
 		return view
@@ -155,17 +228,23 @@ func (s *Server) resolveLocked(ctx context.Context, slot *bindingSlot, email str
 			if slot.current != epoch || epoch.Err() != nil || ctx.Err() != nil {
 				return false
 			}
-			refreshed := s.resolveLocked(ctx, slot, email, true)
+			refreshed := s.resolveLocked(ctx, slot, email, true, nil)
 			return refreshed.Activated && slot.current == epoch && epoch.Err() == nil
 		}
 		slot.current = epoch
 		go s.watchBinding(slot, epoch, email)
 	}
-	slot.current.mu.Lock()
-	slot.current.grant = res.Grant
-	slot.current.mu.Unlock()
+	if !slot.renewLease(now.Add(policy.lease)) {
+		slot.revoke()
+		return claudeActivationView{SSOEmail: email, CheckedAt: view.CheckedAt, Status: "unreachable", Error: claudeUnreachableErrorMessage}
+	}
+	epoch := slot.current
+	epoch.mu.Lock()
+	epoch.grant = res.Grant
+	epoch.mu.Unlock()
+	view.CheckedAt = now.UTC().Format(time.RFC3339)
 	slot.view = view
-	slot.expires = now.Add(claudeActivationCacheTTL)
+	slot.expires = now.Add(policy.cacheTTL)
 	return view
 }
 
@@ -270,20 +349,22 @@ func (s *Server) syncSessionWithActivation(ctx context.Context, token string, se
 	if !session.EmailVerified || session.Subject == "" {
 		email = ""
 	}
-	activation := s.resolveLocked(ctx, slot, email, force)
+	activation := s.resolveLocked(ctx, slot, email, force, session.binding)
 	if !activation.Activated {
 		session.binding = nil
 		session.Accounts = map[string]string{}
-		service.sessions.updateAccounts(token, session.Accounts)
+		if ctx.Err() == nil {
+			service.sessions.updateAccounts(token, session.Accounts, session.binding)
+		}
 		return session, activation
 	}
 	accountID, err := s.ensureBoundManagedAccount(slot.current, session.Email, activation.ClaudeEmail)
-	if err != nil {
+	if err != nil || slot.current.Err() != nil {
 		slot.revoke()
 		// Fail closed if the bound managed account cannot be prepared.
 		session.binding = nil
 		session.Accounts = map[string]string{}
-		service.sessions.updateAccounts(token, session.Accounts)
+		service.sessions.updateAccounts(token, session.Accounts, session.binding)
 		activation.Activated = false
 		activation.Status = "unreachable"
 		activation.ClaudeEmail = ""
@@ -292,7 +373,7 @@ func (s *Server) syncSessionWithActivation(ctx context.Context, token string, se
 	}
 	session.binding = slot.current
 	session.Accounts = map[string]string{accountID: activation.ClaudeEmail}
-	service.sessions.updateAccounts(token, session.Accounts)
+	service.sessions.updateAccounts(token, session.Accounts, session.binding)
 	return session, activation
 }
 

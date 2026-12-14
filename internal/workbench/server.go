@@ -678,7 +678,9 @@ func (s *Server) handler() http.Handler {
 				http.Error(w, "请先使用飞书登录", http.StatusUnauthorized)
 				return
 			}
-			{
+			// The refresh handler forces its own resolution. Don't count
+			// one request twice when the positive cache has just expired.
+			if r.URL.Path != "/api/sso/refresh-binding" {
 				cookieVal := ""
 				if cookie, err := r.Cookie(s.ssoCookieName()); err == nil {
 					cookieVal = cookie.Value

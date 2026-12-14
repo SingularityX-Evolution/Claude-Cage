@@ -114,6 +114,9 @@ func TestSSOStreamRevocation(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			h := newSSOHarness(t)
 			service := h.server.ssoService()
+			if reason == "watchdog" {
+				service.activations.pollInterval = 100 * time.Millisecond
+			}
 			if reason == "expiry" {
 				service.sessions.lifetime = 600 * time.Millisecond
 			}
@@ -166,6 +169,16 @@ func TestSSOStreamRevocation(t *testing.T) {
 				resolver.set(email, mailBindingResolution{SSOEmail: email, Activated: reason == "changed", ClaudeEmail: "new@example.com", Reason: reason})
 				if reason == "lost" {
 					resolver.setError(context.DeadlineExceeded)
+					if r := h.request("POST", "/api/sso/refresh-binding", token, "{}"); r.Code != 200 || !strings.Contains(r.Body, `"activated":true`) {
+						t.Fatal("first failure closed terminal authorization")
+					}
+					if _, status := dial(token, "/api/terminals/foreign/stream"); status != 403 {
+						t.Fatal("foreign terminal admitted during grace")
+					}
+					session, _ := service.sessions.get(token)
+					if session.binding == nil || session.binding.Err() != nil {
+						t.Fatal("terminal epoch canceled")
+					}
 				}
 				if reason != "watchdog" && h.request("POST", "/api/sso/refresh-binding", token, "{}").Code != 200 {
 					t.Fatal("refresh failed")

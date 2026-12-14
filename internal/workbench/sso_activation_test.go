@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type fakeBindingResolver struct {
@@ -202,5 +205,171 @@ func TestSSOActivationFailClosedAutoProvisionRevokeAndIsolation(t *testing.T) {
 	// Bypass cache by ensuring cache wasn't populated on unreachable error, so /api/claude-accounts fails closed with 403.
 	if resp := h.request(http.MethodGet, "/api/claude-accounts", aliceToken, ""); resp.Code != http.StatusForbidden {
 		t.Fatalf("unreachable control plane /api/claude-accounts = %d, want 403", resp.Code)
+	}
+}
+
+func TestSSOActivationBoundedGrace(t *testing.T) {
+	const email = "alice@singularity-x.ai"
+	for _, mode := range []string{"cold", "new-session", "recover", "limit", "disabled", "unbound", "revision", "mailbox", "unauthorized", "malformed"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newSSOHarness(t)
+			c := h.server.mailCtl
+			c.streamService = securityStream{}
+			resolver := c.bindingResolver.(*fakeBindingResolver)
+			service := h.server.ssoService()
+			service.activations.pollInterval = time.Hour
+			service.activations.cacheTTL = 0 // force every ordinary request through resolution
+			if mode == "cold" {
+				resolver.setError(errMailWatchUnavailable)
+			}
+			login := func() string { return h.loginAs("subject-alice", email, "Alice") }
+			token := login()
+			get := func(token string, want int) {
+				t.Helper()
+				if got := h.request("GET", "/api/claude-accounts", token, "").Code; got != want {
+					t.Fatalf("accounts HTTP %d want %d", got, want)
+				}
+			}
+			if mode == "cold" {
+				get(token, 403)
+				return
+			}
+			session, _ := service.sessions.get(token)
+			old := session.binding
+			stream := c.streams[ssoTestAccountA]
+			if old == nil || stream == nil || stream.epoch != old {
+				t.Fatal("missing active mail epoch")
+			}
+			switch mode {
+			case "recover", "limit", "new-session":
+				resolver.setError(errMailWatchUnavailable)
+				if mode == "new-session" {
+					other := service.sessions.create(ssoSession{Email: email, Subject: session.Subject, EmailVerified: true})
+					get(other, 403)
+				} else {
+					get(token, 200)
+				}
+				if old.Err() != nil || stream.life.Err() != nil {
+					t.Fatal("first outage canceled mail")
+				}
+				if mode != "limit" {
+					resolver.setError(nil)
+					get(token, 200)
+					resolver.setError(context.DeadlineExceeded)
+					get(token, 200)
+					if old.Err() != nil || c.streams[ssoTestAccountA] != stream || stream.life.Err() != nil {
+						t.Fatal("recovery did not reset failure count in place")
+					}
+					return
+				}
+			case "disabled", "unbound":
+				resolver.set(email, mailBindingResolution{SSOEmail: email, Reason: mode})
+			case "revision", "mailbox":
+				res := mailBindingResolution{SSOEmail: email, ClaudeEmail: old.mailbox, Activated: true}
+				if mode == "revision" {
+					res.Epoch = "next"
+				} else {
+					res.ClaudeEmail = "new@example.com"
+				}
+				resolver.set(email, res)
+			case "unauthorized":
+				resolver.setError(errMailWatchUnauthorized)
+			case "malformed":
+				resolver.setError(errors.New("invalid response"))
+			}
+			if mode == "revision" || mode == "mailbox" {
+				get(token, 200)
+			} else {
+				get(token, 403)
+			}
+			if old.Err() == nil || stream.life.Err() == nil {
+				t.Fatal("old epoch survived rejection or replacement")
+			}
+			old.mu.RLock()
+			defer old.mu.RUnlock()
+			if old.grant != "" {
+				t.Fatal("grant survived revocation")
+			}
+		})
+	}
+}
+
+func TestSSOActivationLeaseStopsBlockedResolution(t *testing.T) {
+	h := newSSOHarness(t)
+	service := h.server.ssoService()
+	service.activations.lease = 150 * time.Millisecond
+	service.activations.pollInterval = time.Hour
+	token := h.loginAs("subject-alice", "alice@singularity-x.ai", "Alice")
+	session, _ := service.sessions.get(token)
+	entry, _ := service.activations.subjects.Load(session.Email)
+	slot := entry.(*bindingSlot)
+	// Simulate an unresponsive RPC holding the slot beyond its deadline.
+	slot.Lock()
+	defer slot.Unlock()
+	select {
+	case <-session.binding.Done():
+		if time.Now().Before(slot.leaseEnd) || time.Since(slot.leaseEnd) > time.Second {
+			t.Fatal("incorrect hard deadline")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("lease blocked behind resolver lock")
+	}
+}
+
+func TestMailBindingDenialBeforeTruncatedBody(t *testing.T) {
+	for _, code := range []int{401, 403} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "30")
+			w.WriteHeader(code)
+		}))
+		client := newMailWatchClient(mailWatchConfig{baseURL: server.URL})
+		client.resolverKey = make([]byte, 32)
+		_, err := client.ResolveBinding(t.Context(), "user@example.com")
+		server.Close()
+		if !errors.Is(err, errMailWatchUnauthorized) {
+			t.Fatalf("HTTP %d misclassified", code)
+		}
+	}
+}
+
+type timeoutBindingResolver struct {
+	mailBindingResolver
+	stall atomic.Bool
+}
+
+func (r *timeoutBindingResolver) ResolveBinding(ctx context.Context, subject string) (mailBindingResolution, error) {
+	if !r.stall.Load() {
+		return r.mailBindingResolver.ResolveBinding(ctx, subject)
+	}
+	<-ctx.Done()
+	return mailBindingResolution{}, ctx.Err()
+}
+
+func TestSSOActivationRPCTimeout(t *testing.T) {
+	h := newSSOHarness(t)
+	policy := h.server.ssoService().activations
+	if policy.rpcTimeout != 8*time.Second || policy.cacheTTL != 6*time.Second || policy.pollInterval != 5*time.Second || policy.lease != 20*time.Second || policy.failureLimit != 2 {
+		t.Fatal("unsafe production defaults")
+	}
+	policy.rpcTimeout = 25 * time.Millisecond
+	policy.pollInterval = time.Hour
+	r := &timeoutBindingResolver{mailBindingResolver: h.server.mailCtl.bindingResolver}
+	h.server.mailCtl.bindingResolver = r
+	token := h.loginAs("subject-alice", "alice@singularity-x.ai", "Alice")
+	before := h.status(token)
+	r.stall.Store(true)
+	refresh := func() {
+		t.Helper()
+		response := h.request("POST", "/api/sso/refresh-binding", token, "{}")
+		var view ssoStatusView
+		if response.Code != 200 || json.Unmarshal([]byte(response.Body), &view) != nil || view.ClaudeActivation == nil || !view.ClaudeActivation.Activated {
+			t.Fatal("lost activation on one timeout")
+		}
+	}
+	refresh()
+	r.stall.Store(false)
+	refresh()
+	if after := h.status(token); after.ClaudeActivation.ClaudeEmail != before.ClaudeActivation.ClaudeEmail {
+		t.Fatal("unexpected binding change")
 	}
 }

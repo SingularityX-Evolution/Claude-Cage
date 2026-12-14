@@ -29,6 +29,7 @@ const (
 	mailWatchTaskWindow    = 300 * time.Second
 	mailWatchTimeoutNotice = "五分钟内未检测到验证邮件"
 	mailWatchBodyLimit     = 64 << 10
+	bindingRPCTimeout      = 8 * time.Second
 	mailOriginalTimeout    = 25 * time.Second
 )
 
@@ -254,8 +255,13 @@ func (c *mailWatchClient) ResolveBinding(ctx context.Context, ssoEmail string) (
 	}
 	ctx = withMailWatchSSOEmail(ctx, email)
 	q := url.Values{"sso_email": {email}}
-	body, status, err := c.requestWithTimeout(ctx, http.MethodGet, "/v1/bindings/resolve?"+q.Encode(), nil, 8*time.Second)
+	body, status, err := c.requestWithTimeout(ctx, http.MethodGet, "/v1/bindings/resolve?"+q.Encode(), nil, bindingRPCTimeout)
 	if err != nil {
+		// Grace is for transport failures only. A non-OK HTTP response
+		// (including a gateway error) never confirms a binding.
+		if status != 0 && status != http.StatusOK && errors.Is(err, errMailWatchUnavailable) {
+			return mailBindingResolution{}, &mailWatchStatusError{status: status}
+		}
 		return mailBindingResolution{}, err
 	}
 	if status != http.StatusOK {
@@ -474,6 +480,11 @@ func (c *mailWatchClient) requestWithTimeout(ctx context.Context, method, path s
 		return nil, 0, errMailWatchUnavailable
 	}
 	defer response.Body.Close()
+	// A denial is authoritative at the headers, even if the body stalls
+	// or is truncated. Never classify it as a transient transport failure.
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		return nil, response.StatusCode, errMailWatchUnauthorized
+	}
 	data, readErr := io.ReadAll(io.LimitReader(response.Body, mailWatchBodyLimit))
 	if readErr != nil {
 		return nil, response.StatusCode, errMailWatchUnavailable

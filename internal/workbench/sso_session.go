@@ -161,7 +161,7 @@ func (s *ssoStore) get(token string) (ssoSession, bool) {
 	return session, true
 }
 
-func (s *ssoStore) updateAccounts(token string, accounts map[string]string) {
+func (s *ssoStore) updateAccounts(token string, accounts map[string]string, binding *bindingEpoch) {
 	if token == "" {
 		return
 	}
@@ -176,6 +176,7 @@ func (s *ssoStore) updateAccounts(token string, accounts map[string]string) {
 		cloned[k] = v
 	}
 	session.Accounts = cloned
+	session.binding = binding
 	s.sessions[token] = session
 }
 
