@@ -78,9 +78,9 @@ func TestClaudeDesktopUpdateStopsAndRestartsRunningInstances(t *testing.T) {
 		t.Helper()
 		s := testServer(t)
 		accounts := []claudeAccount{
-			{ID: acctA, Label: "工作", DesktopInstanceID: acctA},
+			{ID: acctA, Label: "工作", DesktopInstanceID: acctA, DesktopDedicatedNetwork: true},
 			{ID: acctBrowserOnly, Label: "浏览器", DesktopInstanceID: acctBrowserOnly, BrowserProfile: true},
-			{ID: acctStopped, Label: "备用", DesktopInstanceID: acctStopped},
+			{ID: acctStopped, Label: "备用", DesktopInstanceID: acctStopped, DesktopDedicatedNetwork: true},
 		}
 		if err := s.saveClaudeAccounts(claudeAccountList{Accounts: accounts}); err != nil {
 			t.Fatal(err)

@@ -27,6 +27,7 @@ func coldSSOWorkspace(t *testing.T, admin bool) *ssoHarness {
 			t.Fatal(err)
 		}
 		mapping.Employees[0].Role = "admin"
+		h.env["CAGE_SSO_ADMIN_SUBJECT"] = "subject-alice"
 		if err := writePrivate(h.identity, mapping); err != nil {
 			t.Fatal(err)
 		}
@@ -155,5 +156,59 @@ func TestSSOCorruptWorkspaceKey(t *testing.T) {
 	}
 	if _, ok := h.server.account.access(); ok {
 		t.Fatal("invalid file unlocked workspace")
+	}
+}
+
+func TestSSOStandaloneModeSwitch(t *testing.T) {
+	d := t.TempDir()
+	path := filepath.Join(d, "sso-workspace.key")
+	a, err := loadLocalAccount(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.loadSSOWorkspaceKey(path); err != nil {
+		t.Fatal(err)
+	}
+	standalone, err := loadLocalAccount(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := standalone.createAccount("local", "example-password", ""); err == nil {
+		t.Fatal("standalone registration claimed SSO-only workspace")
+	}
+	if err := standalone.trustedLogin("create", "", t.TempDir()); err == nil {
+		t.Fatal("trusted registration claimed SSO-only workspace")
+	}
+	if _, err = standalone.loadSSOWorkspaceKey(path); err != nil || !bytes.Equal(a.key, standalone.key) {
+		t.Fatal("SSO key lost across mode changes")
+	}
+}
+
+func TestSSORejectsSplitKeyAndUnconfirmedLegacyRecord(t *testing.T) {
+	d := t.TempDir()
+	a, err := loadLocalAccount(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.create("local", "example-password", ""); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(d, "sso-workspace.key")
+	if err := os.WriteFile(path, bytes.Repeat([]byte{1}, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.lock()
+	if _, err := a.loadSSOWorkspaceKey(path); err == nil || len(a.key) > 0 {
+		t.Fatal("unrelated key unlocked the account")
+	}
+	a.record.WorkspaceBinding = nil
+	if _, err := a.loadSSOWorkspaceKey(path); err != errSSOMigrationRequired {
+		t.Fatal("legacy key accepted without confirmation")
+	}
+	if err := a.unlock("example-password"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.loadSSOWorkspaceKey(path); err == nil {
+		t.Fatal("unrelated key accepted after password verification")
 	}
 }

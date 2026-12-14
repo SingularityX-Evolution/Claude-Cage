@@ -2,7 +2,9 @@ package workbench
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,6 +14,24 @@ import (
 )
 
 var errSSOMigrationRequired = errors.New("请由管理员解锁原有工作区以完成迁移")
+
+// A standalone registration cannot claim an existing SSO-only workspace.
+func (a *localAccount) checkStandaloneCreation() error {
+	_, err := os.Lstat(filepath.Join(filepath.Dir(a.path), "sso-workspace.key"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return errors.New("工作区已使用 SSO，请恢复 SSO 配置后登录")
+}
+
+func workspaceBinding(r *accountRecord, key []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("Cage workspace binding v1"))
+	mac.Write(r.Salt)
+	mac.Write(r.Nonce)
+	mac.Write(r.SealedKey)
+	return mac.Sum(nil)
+}
 
 // The controller owns the profile lock. CreatePrivateFile publishes a complete
 // key without replacing an existing one, including during offline migration.
@@ -67,6 +87,25 @@ func (a *localAccount) loadSSOWorkspaceKey(path string) (bool, error) {
 	if len(a.key) > 0 && !bytes.Equal(a.key, key) {
 		clear(key)
 		return false, errors.New("SSO 工作区密钥与已解锁的账户不匹配")
+	}
+	if a.record != nil {
+		want := workspaceBinding(a.record, key)
+		if len(a.record.WorkspaceBinding) == 0 {
+			if len(a.key) == 0 {
+				clear(key)
+				return false, errSSOMigrationRequired
+			}
+			record := *a.record
+			record.WorkspaceBinding = want
+			if err := writePrivate(a.path, &record); err != nil {
+				clear(key)
+				return false, errors.New("无法保存工作区密钥绑定")
+			}
+			a.record = &record
+		} else if !hmac.Equal(want, a.record.WorkspaceBinding) {
+			clear(key)
+			return false, errors.New("SSO 工作区密钥与本地账户不匹配，请从同一份备份恢复")
+		}
 	}
 	changed := len(a.key) == 0 || a.trustedSession
 	if changed {

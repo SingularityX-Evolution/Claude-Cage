@@ -434,3 +434,28 @@ func (c *GateClient) CheckAccountNode(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
+// ValidateEmployeeNode uses the same applied route and policy as prepare.
+func ValidateEmployeeNode(configPath, id string) error {
+	cfg, err := Load(configPath)
+	if err != nil {
+		return err
+	}
+	profile := filepath.Dir(configPath)
+	store, err := managedproxy.Applied(profile, cfg.ProxyURL, cfg.ProxyRevision)
+	if err != nil {
+		return err
+	}
+	if _, err = store.NodeEndpoint(id); err != nil {
+		return err
+	}
+	policy := cfg.ExitPolicy
+	if id != store.Selected {
+		policy = store.ExitPolicies[id]
+	}
+	loc, known := LoadNodeLocation(profile, id)
+	if !policy.ManagedMalaysia() || known && loc.CountryCode != "MY" {
+		return errors.New("员工账号要求马来西亚代理节点和 MY 国家策略")
+	}
+	return nil
+}

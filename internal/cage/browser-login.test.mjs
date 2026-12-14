@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import http from "node:http";
+import net from "node:net";
 import test from "node:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AccountLoginCookies } from "./browser-cookies.mjs";
-import { LoginBrowser, formatCDPDiagnostic, isClaudeSignIn } from "./browser-login.mjs";
+import { registerAccountCallback, LoginBrowser, accountProxy, formatCDPDiagnostic, isClaudeSignIn } from "./browser-login.mjs";
 
 test("login redirects and popups stay private, closing one login leaves the other open", async () => {
   const closed = [];
@@ -249,7 +251,7 @@ test("a signed-in Claude homepage can resume its own Code authorization in the s
   await assert.rejects(browser.resumeAuthorization("tab-1", async () => "original"));
 });
 
-test("simultaneous routed logins get separate loopback listeners and bypass local callbacks", async t => {
+test("simultaneous routed logins get separate loopback listeners and route localhost callbacks through account proxy", async t => {
   const contexts = [];
   const browser = new LoginBrowser(async (method, params) => {
     if (method === "Target.createBrowserContext") {
@@ -268,8 +270,118 @@ test("simultaneous routed logins get separate loopback listeners and bypass loca
     const listener = new URL(proxyServer);
     assert.equal(listener.hostname, "127.0.0.1");
     assert.equal(listener.protocol, "socks5:");
-    assert.deepEqual(proxyBypassList.split(";"), ["127.0.0.1", "localhost", "[::1]"]);
+    assert.equal(proxyBypassList, "<-loopback>");
   }
+});
+
+test("accountProxy forwards localhost OAuth callback requests through browser.sock", async t => {
+  const callbackRequests = [];
+  const callbackServer = http.createServer((req, res) => {
+    callbackRequests.push(req.url);
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("oauth-callback-ok");
+  });
+  await new Promise(resolve => callbackServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => callbackServer.close(resolve)));
+  const callbackPort = callbackServer.address().port;
+
+  const sockDir = await mkdtemp(join(tmpdir(), "cage-account-proxy-"));
+  t.after(() => rm(sockDir, { recursive: true, force: true }));
+  const mockSockPath = join(sockDir, "browser.sock");
+
+  const socksTargets = [];
+  const mockBrowserSock = net.createServer(client => {
+    let stage = 0;
+    let buf = Buffer.alloc(0);
+    const onData = chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      if (stage === 0) {
+        if (buf.length < 2) return;
+        const nMethods = buf[1];
+        if (buf.length < 2 + nMethods) return;
+        assert.equal(buf[0], 0x05);
+        buf = buf.subarray(2 + nMethods);
+        stage = 1;
+        client.write(Buffer.from([0x05, 0x00]));
+      }
+      if (stage === 1) {
+        if (buf.length < 5) return;
+        assert.equal(buf[0], 0x05);
+        assert.equal(buf[1], 0x01); // CONNECT
+        assert.equal(buf[3], 0x03); // DOMAINNAME
+        const hostLen = buf[4];
+        if (buf.length < 5 + hostLen + 2) return;
+        const host = buf.subarray(5, 5 + hostLen).toString("utf8");
+        const port = buf.readUInt16BE(5 + hostLen);
+        const rest = buf.subarray(5 + hostLen + 2);
+        socksTargets.push({ host, port });
+        stage = 2;
+        client.off("data", onData);
+        const upstream = net.connect({ host: "127.0.0.1", port }, () => {
+          client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+          if (rest.length) upstream.write(rest);
+          client.pipe(upstream).pipe(client);
+        });
+        upstream.on("error", () => client.destroy());
+        client.on("error", () => upstream.destroy());
+      }
+    };
+    client.on("data", onData);
+  });
+  await new Promise(resolve => mockBrowserSock.listen(mockSockPath, resolve));
+  t.after(() => new Promise(resolve => mockBrowserSock.close(resolve)));
+
+  const proxy = await accountProxy("a".repeat(24), mockSockPath);
+  t.after(() => proxy.close());
+  assert.equal(proxy.options.proxyBypassList, "<-loopback>");
+  const proxyUrl = new URL(proxy.options.proxyServer);
+  assert.equal(proxyUrl.protocol, "socks5:");
+  assert.equal(proxyUrl.hostname, "127.0.0.1");
+
+  const responseText = await new Promise((resolve, reject) => {
+    const sock = net.connect({ host: "127.0.0.1", port: Number(proxyUrl.port) });
+    let stage = 0;
+    let buf = Buffer.alloc(0);
+    let httpData = "";
+    sock.on("error", reject);
+    sock.on("connect", () => {
+      sock.write(Buffer.from([0x05, 0x01, 0x00]));
+    });
+    sock.on("data", chunk => {
+      if (stage < 2) {
+        buf = Buffer.concat([buf, chunk]);
+        if (stage === 0 && buf.length >= 2) {
+          assert.deepEqual(buf.subarray(0, 2), Buffer.from([0x05, 0x00]));
+          buf = buf.subarray(2);
+          stage = 1;
+          const hostBuf = Buffer.from("localhost", "utf8");
+          const portBuf = Buffer.alloc(2);
+          portBuf.writeUInt16BE(callbackPort, 0);
+          sock.write(Buffer.concat([Buffer.from([0x05, 0x01, 0x00, 0x03, hostBuf.length]), hostBuf, portBuf]));
+        }
+        if (stage === 1 && buf.length >= 10) {
+          assert.equal(buf[0], 0x05);
+          assert.equal(buf[1], 0x00);
+          const trailing = buf.subarray(10);
+          if (trailing.length) httpData += trailing.toString("utf8");
+          stage = 2;
+          sock.write(
+            `GET /callback?code=auth-code-123&state=ok HTTP/1.1\r\n` +
+            `Host: localhost:${callbackPort}\r\n` +
+            `Connection: close\r\n\r\n`,
+          );
+        }
+        return;
+      }
+      httpData += chunk.toString("utf8");
+    });
+    sock.on("end", () => resolve(httpData));
+  });
+
+  assert.deepEqual(socksTargets, [{ host: "localhost", port: callbackPort }]);
+  assert.deepEqual(callbackRequests, ["/callback?code=auth-code-123&state=ok"]);
+  assert.match(responseText, /HTTP\/1\.1 200 OK/);
+  assert.match(responseText, /oauth-callback-ok/);
 });
 
 test("account login requests use their selected language before navigation", async t => {
@@ -411,5 +523,13 @@ test("invalid mail routing inputs never reach Chromium", async () => {
   }
   for (const url of ["file:///tmp/mail", "http://name:password@example.test/", "http://claude.ai/login", "https://claude.ai:8443/magic-link"]) {
     await assert.rejects(browser.openMailLink(url, () => {}, { account }));
+  }
+});
+
+test("account registration rejects reserved loopback callbacks before IPC", async () => {
+  for (const port of [53, 443, 1023, 15301, 15302, 15900, 18500, 18962]) {
+    const login = new URL("https://claude.ai/oauth/authorize");
+    login.searchParams.set("redirect_uri", "http://127.0.0.1:" + port + "/callback");
+    await assert.rejects(registerAccountCallback("a".repeat(24), login), /授权回调无效/);
   }
 });

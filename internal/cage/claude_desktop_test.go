@@ -277,12 +277,14 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 	// applies WebRTC/QUIC/AutomationControlled/lang flags, and strips CAGE_* env vars.
 	args, prefs, cageKeys, tz := runCase("https://claude.ai/oauth/authorize?state=test")
 	joined := strings.Join(args, " ")
+	if strings.Contains(joined, "state=test") || !strings.Contains(joined, "file://") {
+		t.Fatal("unsafe browser argv")
+	}
 	for _, want := range []string{
 		"--disable-quic",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--disable-blink-features=AutomationControlled",
 		"--lang=ja-JP",
-		"--proxy-bypass-list=127.0.0.1;localhost;[::1]",
 		"--user-data-dir=" + filepath.Join(runtimeDir, "login-"),
 	} {
 		if !strings.Contains(joined, want) {

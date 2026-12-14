@@ -12,13 +12,12 @@ type ssoService struct {
 	config      ssoConfig
 	configErr   string
 	oidc        *ssoOIDC
-	identities  *ssoIdentityStore
-	identityErr string
 	sessions    *ssoStore
+	activations *ssoActivationCache
 }
 
 func (s *Server) newSSOService() *ssoService {
-	service := &ssoService{sessions: newSSOStore()}
+	service := &ssoService{sessions: newSSOStore(), activations: newSSOActivationCache()}
 	config, err := loadSSOConfig(s.lookupEnv)
 	service.config = config
 	if err != nil {
@@ -29,12 +28,6 @@ func (s *Server) newSSOService() *ssoService {
 		return service
 	}
 	service.oidc = newSSOOIDC(config)
-	mapping, err := s.mailIdentitySnapshot()
-	if err != nil {
-		service.identityErr = err.Error()
-		return service
-	}
-	service.identities = newSSOIdentityStore(mapping.Employees)
 	return service
 }
 

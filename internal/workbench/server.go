@@ -56,6 +56,7 @@ type Server struct {
 	shellLoginWatch                                  shellLoginWatchState
 	desktopCatalogRevision                           atomic.Uint64
 	desktopLoginWatch                                desktopWatchState
+	desktopAccess                                    desktopAccess
 	desktopAction                                    func(context.Context, string, claudeAccount, string) error
 	claudeDesktopHooks                               *claudeDesktopTestHooks
 	desktopViews                                     displayViewDemand
@@ -92,6 +93,9 @@ type Server struct {
 	mailMu                                           sync.Mutex
 	mailCtl                                          *mailController
 	mailLinkOpen                                     func(context.Context, claudeAccount, string) error
+	tailcatMu                                        sync.Mutex
+	tailcatMgr                                       *tailcatManager
+	tailcatDial                                      tailcatDialer
 	ssoAccountMu                                     sync.Mutex
 	ssoMu                                            sync.Mutex
 	ssoCtl                                           *ssoService
@@ -118,6 +122,7 @@ type Server struct {
 	locationError                                    string
 	networkIntentError                               string
 	credentials                                      guestCredentials
+	loginTabAccounts                                 map[string]string
 	desktopFileOwners                                map[string]string
 	terminals                                        terminalManager
 	notifications                                    notificationHub
@@ -292,7 +297,7 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 			return err
 		}
 		defer s.account.lock()
-		if svc := s.ssoService(); svc.config.enabled && svc.configErr == "" && svc.identityErr == "" {
+		if svc := s.ssoService(); svc.config.enabled && svc.configErr == "" {
 			if err := s.ensureSSOAccountUnlocked(); err != nil && !errors.Is(err, errSSOMigrationRequired) {
 				return err
 			}
@@ -500,15 +505,16 @@ func (s *Server) handler() http.Handler {
 	employeeRoute("POST /api/claude-accounts", s.mutateClaudeAccounts)
 	employeeRoute("POST /api/claude-account-browsers", s.newAccountBrowser)
 	employeeRoute("GET /api/mail", s.mailState)
-	employeeRoute("POST /api/mail/accounts/{id}/tasks", ssoScopedAccount(s.mailCreateTask))
+	employeeRoute("POST /api/mail/accounts/{id}/tasks", s.mailAccountRoute(s.mailCreateTask))
 	employeeRoute("POST /api/mail/test-tasks", s.mailCreateTestTask)
-	employeeRoute("POST /api/mail/accounts/{id}/sync", ssoScopedAccount(s.mailRetrySync))
-	employeeRoute("GET /api/mail/accounts/{id}/messages/{message}", ssoScopedAccount(s.mailMessageDetail))
-	employeeRoute("POST /api/mail/accounts/{id}/messages/{message}/open-link", ssoScopedAccount(s.mailOpenLink))
+	employeeRoute("POST /api/mail/accounts/{id}/sync", s.mailAccountRoute(s.mailRetrySync))
+	employeeRoute("GET /api/mail/accounts/{id}/messages/{message}", s.mailAccountRoute(s.mailMessageDetail))
+	employeeRoute("POST /api/mail/accounts/{id}/messages/{message}/open-link", s.mailAccountRoute(s.mailOpenLink))
 	mux.HandleFunc("GET /api/sso/status", s.ssoStatus)
 	mux.HandleFunc("GET /api/sso/login", s.ssoLogin)
 	mux.HandleFunc("GET /api/sso/callback", s.ssoCallback)
 	mux.HandleFunc("POST /api/sso/logout", s.ssoLogout)
+	employeeRoute("POST /api/sso/refresh-binding", s.ssoRefreshBinding)
 	mux.HandleFunc("GET /api/token-usage", s.usage().get)
 	mux.HandleFunc("POST /api/token-usage", s.usage().mutate)
 	mux.HandleFunc("GET /api/vault", s.vaultList)
@@ -627,6 +633,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/desktop-instances/restore-default", s.restoreDefaultDesktop)
 	employeeRoute("DELETE /api/desktop-instances/{id}", s.ssoDesktop(s.deleteAccountDesktop))
 	employeeRoute("POST /api/desktop-instances/{id}/metadata", s.ssoDesktop(s.updateAccountDesktopMetadata))
+	employeeRoute("GET /api/desktop-instances/{id}/jobs/{job}", s.ssoDesktop(s.accountDesktopJob))
 	employeeRoute("GET /api/desktop-instances/{id}/{action}", s.ssoDesktop(s.accountDesktop))
 	employeeRoute("POST /api/desktop-instances/{id}/{action}", s.ssoDesktop(s.accountDesktop))
 	mux.HandleFunc("GET /api/desktop-apps/{plugin}/{app}/{action}", s.desktopApp)
@@ -671,12 +678,36 @@ func (s *Server) handler() http.Handler {
 				http.Error(w, "请先使用飞书登录", http.StatusUnauthorized)
 				return
 			}
+			// The refresh handler forces its own resolution. Don't count
+			// one request twice when the positive cache has just expired.
+			if r.URL.Path != "/api/sso/refresh-binding" {
+				cookieVal := ""
+				if cookie, err := r.Cookie(s.ssoCookieName()); err == nil {
+					cookieVal = cookie.Value
+				}
+				var activation claudeActivationView
+				session, activation = s.syncSessionWithActivation(r.Context(), cookieVal, session, false)
+				if !activation.Activated && !isAllowedWhileUnactivated(r) {
+					writeClaudeNotActivated(w, activation)
+					return
+				}
+			}
 			_, pattern := mux.Handler(r)
-			if !session.IsAdmin && (r.URL.RawPath != "" || !employeeRoutes[pattern]) {
+			adminRoute := session.IsAdmin && (pattern == "GET /api/team-environment" || pattern == "POST /api/team-environment" || pattern == "GET /api/settings" || pattern == "POST /api/account/{action}")
+			if r.URL.RawPath != "" || (!employeeRoutes[pattern] && !adminRoute) {
 				employeeDenied(w)
 				return
 			}
 			ctx, cancel := context.WithCancel(context.WithValue(r.Context(), ssoEmployeeKey{}, session))
+			if session.binding != nil && r.URL.Path != "/api/sso/refresh-binding" {
+				stopBinding := context.AfterFunc(session.binding, cancel)
+				defer stopBinding()
+				if session.binding.Err() != nil {
+					cancel()
+					writeClaudeNotActivated(w, claudeActivationView{Status: "disabled"})
+					return
+				}
+			}
 			stop := context.AfterFunc(session.lifetime, cancel)
 			defer func() { stop(); cancel() }()
 			r = r.WithContext(ctx)

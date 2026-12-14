@@ -1,84 +1,108 @@
-# LocalMailWatch pilot channel
+# Host-native Tailcat private channel
 
-The workbench at `http://localhost:17779` sends mail-watch requests to
-`http://127.0.0.1:18747`. A per-user launchd job on the Cage Mac forwards that
-socket over SSH to LocalMailWatch on the mini at `127.0.0.1:18746`. The pilot
-no longer depends on a temporary trycloudflare.com hostname. The mini's other
-tunnels can run independently. Local port 18746 was already occupied.
+The host `cage serve` controller connects to Mac mini services (`LocalMailWatch`
+on remote port `18746` and `ClashSubscription` on remote port `18444`) over a
+host-only userspace WireGuard data plane (`tailcat`) using private internal
+hostnames:
 
-## Install the tunnel
+- `http://mailwatch.mini.tailcat` (override: `CAGE_TAILCAT_MAIL_HOST`) → remote `127.0.0.1:18746`
+- `http://clashsub.mini.tailcat` (override: `CAGE_TAILCAT_CLASH_HOST`) → remote `127.0.0.1:18444`
 
-The `mac-mini` SSH alias must already work in batch mode with a verified host
-key from the launchd user session. On this Mac the alias reaches SSH through
-local port 22222. That connection must also be available after login. Run the following on the Cage Mac after
-checking that port 18747 is free.
+No kernel TUN device, `/etc/hosts` edit, or public DNS `TXT` record is used,
+and no Tailcat binary, private key, peer address, or tunnel port ever enters the
+Debian guest VM.
 
-```sh
-lsof -nP -iTCP:18747 -sTCP:LISTEN
-ssh -o BatchMode=yes -o StrictHostKeyChecking=yes mac-mini \
-  "curl --noproxy '*' -fsS -o /dev/null http://127.0.0.1:18746/health"
-```
+## Host controller configuration
 
-Install a user LaunchAgent at
-`~/Library/LaunchAgents/ai.singularityx.cage-mailwatch-tunnel.plist` with
-these values. Supply absolute paths for both log files in the plist.
+Only the host `cage serve` process reads these environment variables:
 
-| launchd key | Value |
+| Variable | Meaning |
 | --- | --- |
-| Label | `ai.singularityx.cage-mailwatch-tunnel` |
-| ProgramArguments | Each argument of the command below as a separate string |
-| RunAtLoad, KeepAlive | Boolean true |
-| ThrottleInterval | Integer 10 seconds |
-| StandardErrorPath, StandardOutPath | Files under `~/.cage-mail-pilot/logs/` named `mailwatch-tunnel.err` and `mailwatch-tunnel.out` respectively |
+| `CAGE_TAILCAT_ADDRESS_FILE` | Optional absolute path to the host's `0600` file containing the peer Tailcat gateway address (`tc...`). Defaults to `<profile>/tailcat-gateway.addr` when present. |
+| `CAGE_TAILCAT_KEY_FILE` | Optional override path to an explicit `0600` Tailcat client private key JSON. Leave unset in standard multi-employee desktop deployments so each profile automatically generates and persists its own unique `0600` `<profile>/tailcat-device.private.json` key. |
+| `CAGE_TAILCAT_MAIL_HOST` | Optional override for the private mail service hostname (default `mailwatch.mini.tailcat`). |
+| `CAGE_TAILCAT_CLASH_HOST` | Optional override for the private Clash subscription hostname (default `clashsub.mini.tailcat`). |
+| `LOCAL_MAIL_WATCH_BASE_URL` | Set to `http://mailwatch.mini.tailcat` (loopback is only for local tests with SSO disabled). |
+| `LOCAL_MAIL_WATCH_TOKEN` | Service-to-service bearer token (never sent to the UI, logs, or guest). |
 
-```sh
-/usr/bin/ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes \
-  -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
-  -o ServerAliveCountMax=3 -o ConnectTimeout=10 \
-  -L 127.0.0.1:18747:127.0.0.1:18746 mac-mini
-```
+### Per-device WireGuard keys and locking
 
-Set `LOCAL_MAIL_WATCH_BASE_URL=http://127.0.0.1:18747` in the isolated
-pilot's `pilot.env` and restart its workbench. The existing server-side
-credential and mailbox mappings still apply. Never put the credential in the
-SSH command or plist.
+Sharing a single WireGuard client `nodekey` across two concurrent `tailcat`
+processes (for example, an operator's personal SSH tunnel agent and a Cage
+sidecar, or two employee laptops) causes DERP `dup client` disconnects and
+handshake thrashing. To prevent this by construction:
 
-## Operate and diagnose
+1. **Per-device auto-generated key**: When `CAGE_TAILCAT_KEY_FILE` is omitted,
+   `cage serve` automatically invokes `tailcat genkey --client` once per
+   profile and persists a unique `0600` key at
+   `<profile>/tailcat-device.private.json`. Never bundle or share an operator's
+   SSH client key across employee devices.
+2. **Identity lock**. The key-file lock serializes key generation. Before
+   forwarding, Cage derives the public identity from the private key and locks
+   it under `~/.cage-tailcat-locks/`. Copies of a key contend on the same lock
+   for that user. An external controller holding it causes admission to fail.
+   Only the controller's own forward can be reused. On macOS, Cage also
+   matches the accepted TCP socket to the child PID before sending headers.
+3. **Strict file validation**: Both the peer address file and the client key
+   file must be absolute, single-link, non-symlink, regular `0600` files
+   owned by the service user in an owned directory without group or world write access. If validation
+   fails, requests fail closed without falling back to public DNS or host
+   proxies.
 
-```sh
-label=ai.singularityx.cage-mailwatch-tunnel
-domain=gui/$(id -u)
-launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/$label.plist"
-launchctl list "$label"
-curl --noproxy '*' -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18747/health
-launchctl kickstart -k "$domain/$label"
-# Repeat the health check after the replacement SSH process connects.
-# To stop the job for this login session:
-launchctl bootout "$domain/$label"
-```
+### HTTP proxy bypass and SSRF protection
 
-A bind failure makes SSH exit. Three missed server-alive replies let SSH
-detect a broken connection. While the user session is active, launchd starts
-a new process after an exit and throttles rapid restarts. A local listener can
-still exist when the remote service is unavailable. A 200 from the health
-check confirms the full path to the service. If it fails, inspect the SSH
-error log, the local port owner, and the service on the mini. Bootstrapping
-the plist again after bootout restores the job.
+- Both `.tailcat` transports explicitly set `Proxy: nil`, so host
+  `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` variables (even poisoned ones)
+  never intercept private service traffic.
+- Public HTTPS Clash subscription transports refuse any HTTP redirect targeting
+  a `*.tailcat` hostname.
+- Standard loopback services (`127.0.0.1`, `localhost`, `[::1]`) retain
+  explicit proxy bypass for single-host testing.
 
-## HTTP routing
+## Mac mini dual-gateway isolation policy
 
-The workbench mail-watch and OIDC transports explicitly send loopback requests
-directly, including localhost and bracketed IPv6 loopback URLs. Remote requests
-retain Go's default proxy selection. Go already exempts ordinary loopback
-hosts in its environment proxy function. The explicit check keeps the
-direct-connection contract independent of that fallback. Managed account
-proxy routing uses separate transports.
+To isolate operator administration from multi-employee Cage clients with zero
+DERP session contention:
 
-The Go tests cover production task creation, status polling and original
-message retrieval against a local HTTP server with poisoned proxy variables.
-A separate proxy-selection test exercises IPv4, IPv6 and localhost with an
-unconditional proxy fallback and checks that a remote host uses the fallback.
+1. **Operator admin daemon (`local.tailcat.hk-listener`, root LaunchDaemon)**:
+   - Reserved exclusively for operator SSH maintenance and admin console access
+     via `--allow=nodekey:<operator-pubkey>`.
+   - Serves `ssh`, `18746:127.0.0.1:18746`, and `18444:127.0.0.1:18444`.
+   - Never share its client private key with Cage desktop profiles.
+2. **Dedicated Cage client gateway (`local.cage.tailcat-gateway`, user LaunchAgent)**:
+   - Runs under the unprivileged `mc_mini_8_256` LaunchAgent (`KeepAlive`,
+     `Umask 077`, no `sudo` required) with its own persistent `0600` server key
+     (`~/Library/Application Support/LocalMailWatch/cage-gateway-server.private.json`,
+     generated via `tailcat genkey --fixed-region --psk=true`).
+   - Serves **only** `18746:127.0.0.1:18746` and `18444:127.0.0.1:18444` with
+     `--full-address --psk=true` (writing its persistent `0600` address to
+     `~/Library/Application Support/LocalMailWatch/cage-gateway.addr`).
+   - **Strictly forbids `ssh` and `no-auth-ssh`**. Security is enforced in
+     depth by WireGuard PSK (`--psk=true`), `LocalMailWatch` per-service
+     `Bearer <local.key>`, `X-Cage-SSO-Email` and `X-Cage-Binding-Grant` checks, and
+     independent `admin.key` isolation on `/admin` and `/v1/admin/*` (which
+     rejects `local.key` and Cloudflare proxy headers with `403`).
 
-The Python host-tools relay also opens its local MCP bridge directly. Its
-end-to-end relay test sets an unreachable proxy and clears both forms of
-the no-proxy variable.
+Never enable `0.0.0.0` listeners or anonymous access. Keep all private key and
+gateway address files (`listener.private.json`,
+`cage-gateway-server.private.json`, `cage-gateway.addr`,
+`tailcat-device.private.json`) mode `0600` and excluded from git, logs, and API
+responses.
+
+## Migrating a pilot or employee profile to the dedicated client gateway
+
+1. Place the `0600` gateway address file at `<profile>/tailcat-gateway.addr`
+   (or set `CAGE_TAILCAT_ADDRESS_FILE=<abs-path>`).
+2. Leave `CAGE_TAILCAT_KEY_FILE` unset so the profile automatically generates
+   and persists its own `0600` `<profile>/tailcat-device.private.json`.
+3. Set `LOCAL_MAIL_WATCH_BASE_URL=http://mailwatch.mini.tailcat`.
+4. Stop any legacy per-user SSH loopback forwarder (`ai.singularityx.cage-mailwatch-tunnel`)
+   if still loaded, then restart the workbench and verify `GET /api/mail`
+   reports live sync.
+
+### Retaining `cloudflared` until cutover sign-off
+
+Keep the two existing `cloudflared` processes on the Mac mini (`18746` and
+`18444`) running untouched during validation. Only stop or unload those
+LaunchAgents after operators explicitly sign off on the host-native Tailcat
+cutover.

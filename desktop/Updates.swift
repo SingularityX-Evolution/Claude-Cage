@@ -12,14 +12,108 @@ let cageOfficialAppleTeamID = "WBR2J2NFHN"
 enum CageProfile {
     static var clientOnly: Bool { Bundle.main.object(forInfoDictionaryKey: "CageClientOnly") as? Bool == true }
     static var intelMacTest: Bool { Bundle.main.bundleIdentifier == cageUpdateBundleID + ".intel-macos-test" }
+    static func profileURL(_ name: String, home: URL) -> URL? {
+        guard name.range(of: #"\A[.]?[A-Za-z0-9_-][A-Za-z0-9_.-]*\z"#, options: .regularExpression) != nil,
+              !name.contains("..") else { return nil }
+        let root = home.resolvingSymlinksInPath().standardizedFileURL
+        let directory = root.appendingPathComponent(name, isDirectory: true)
+        let config = directory.appendingPathComponent("config.json")
+        for path in [directory, config] {
+            var info = stat()
+            if lstat(path.path, &info) == 0 {
+                guard (info.st_mode & S_IFMT) == (path == directory ? S_IFDIR : S_IFREG) else { return nil }
+            } else if errno != ENOENT { return nil }
+        }
+        guard directory.resolvingSymlinksInPath().deletingLastPathComponent().path == root.path else { return nil }
+        return config
+    }
+
     static func configURL() -> URL {
         if let path = ProcessInfo.processInfo.environment["CLAUDE_CAGE_CONFIG"], !path.isEmpty {
             return URL(fileURLWithPath: path).standardizedFileURL
+        }
+        if let configured = Bundle.main.object(forInfoDictionaryKey: "CageProfileDirectory") as? String, !configured.isEmpty {
+            guard let url = profileURL(configured, home: FileManager.default.homeDirectoryForCurrentUser) else {
+                fatalError("Invalid CageProfileDirectory")
+            }
+            return url
         }
         if intelMacTest {
             return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude-cage-intel-test/config.json")
         }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(clientOnly ? ".claude-cage/client/config.json" : ".claude-cage/config.json")
+    }
+
+    static func ssoIssuerHost() -> String? {
+        let raw = ProcessInfo.processInfo.environment["CAGE_SSO_ISSUER"] ?? readPrivateProfileEnvValue("CAGE_SSO_ISSUER")
+        guard let raw, let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme?.lowercased() == "https", url.user == nil,
+              let host = url.host?.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(), !host.isEmpty else {
+            return nil
+        }
+        return host
+    }
+
+    static func matchesHandoff(_ failure: NSError, handedOff: (url: URL, time: TimeInterval)?, now: TimeInterval) -> Bool {
+        guard failure.domain == "WebKitErrorDomain", failure.code == 102,
+              let handoff = handedOff, now >= handoff.time, now - handoff.time < 3,
+              let url = failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL else { return false }
+        return handoff.url == url
+    }
+
+    static func permitsHandoff(_ target: URL, from source: URL?, current: URL?, main: Bool, clicked: Bool) -> Bool {
+        guard main, clicked, let source, let current, source.host == current.host,
+              ["feishu", "lark"].contains(target.scheme?.lowercased() ?? ""),
+              target.user == nil, target.password == nil, target.host != nil else { return false }
+        for url in [source, current] {
+            guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+                  url.port == nil || url.port == 443, isAllowedSSOHost(url.host) else { return false }
+        }
+        return true
+    }
+
+    static func isAllowedSSOHost(_ rawHost: String?) -> Bool {
+        guard let rawHost else { return false }
+        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        guard !host.isEmpty else { return false }
+        if let issuer = ssoIssuerHost(), host == issuer { return true }
+        if host == "sso.singularity-x.ai" { return true }
+        for domain in ["feishu.cn", "feishu.net", "larksuite.com", "larkoffice.com", "doubao.com"] {
+            if host == domain || host.hasSuffix("." + domain) { return true }
+        }
+        return false
+    }
+
+    private static func readPrivateProfileEnvValue(_ key: String) -> String? {
+        let profileDir = configURL().deletingLastPathComponent()
+        let fm = FileManager.default
+        for name in ["cage.env", "desktop.env"] {
+            let fileURL = profileDir.appendingPathComponent(name)
+            guard let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
+                  (attrs[.type] as? FileAttributeType) == .typeRegular,
+                  let perms = attrs[.posixPermissions] as? Int, (perms & 0o777) == 0o600,
+                  let size = attrs[.size] as? Int, size > 0, size <= 32768,
+                  let text = try? String(contentsOf: fileURL, encoding: .utf8) else {
+                continue
+            }
+            for rawLine in text.components(separatedBy: .newlines) {
+                var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if line.isEmpty || line.hasPrefix("#") { continue }
+                if line.hasPrefix("export ") { line = String(line.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
+                guard let eq = line.firstIndex(of: "=") else { continue }
+                let k = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
+                if k != key { continue }
+                var v = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+                if v.count >= 2 && ((v.hasPrefix("\"") && v.hasSuffix("\"")) || (v.hasPrefix("'") && v.hasSuffix("'"))) {
+                    v = String(v.dropFirst().dropLast())
+                }
+                return v
+            }
+            return nil
+        }
+        return nil
     }
 
     // Every helper and relaunched app inherits the same absolute profile, even

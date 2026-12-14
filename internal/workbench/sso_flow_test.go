@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"encoding/json"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -64,6 +65,29 @@ func newSSOHarness(t *testing.T) *ssoHarness {
 		"CAGE_SSO_REDIRECT_URL":    harness.server.origin + "/api/sso/callback",
 		"CAGE_SSO_ALLOWED_DOMAINS": "singularity-x.ai",
 	}
+	resolver := &fakeBindingResolver{}
+	for _, name := range []string{"alice", "bob"} {
+		email := name + "@singularity-x.ai"
+		resolver.set(email, mailBindingResolution{SSOEmail: email, ClaudeEmail: name + "+claude@singularity-x.ai", Activated: true})
+	}
+	harness.server.mailCtl.bindingResolver = resolver
+	cfg, err := loadConfig(harness.server.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ExitPolicy.Mode = "dynamic"
+	cfg.ExitPolicy.Scope = "country"
+	cfg.ExitPolicy.CountryCode = "MY"
+	if err := writePrivate(harness.server.configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	store, err := managedproxy.Load(harness.server.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness.env["CAGE_TEAM_PROXY_NODE_ID"] = store.Selected
+	harness.server.lifetimeContext()
+	t.Cleanup(harness.server.lifeCancel)
 	harness.server.envLookup = func(key string) (string, bool) {
 		value, ok := harness.env[key]
 		return value, ok
@@ -139,7 +163,9 @@ func writeSSOMessageFixture(t *testing.T, profile, account, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(profile, mailMessageDirName, mailMessagesDirName, account)
+	recipient := strings.Split(name, "-")[0] + "+claude@singularity-x.ai"
+	fixture = []byte(strings.ReplaceAll(string(fixture), "test-recipient@example.com", recipient))
+	dir := filepath.Join(profile, mailMessageDirName, mailMessagesDirName, mailboxPartition(recipient), account)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -432,10 +458,18 @@ func TestSSORejectsForbiddenDomainUnmappedAndBadClaims(t *testing.T) {
 				t.Fatal(err)
 			}
 			if testCase.code == "unassigned" {
-				if response.StatusCode != 403 || h.server.ssoService().sessions.count() != 0 {
-					t.Fatal("unmapped employee admitted")
+				if response.StatusCode != 302 || h.server.ssoService().sessions.count() != 1 {
+					t.Fatal("verified identity should see activation page")
 				}
-				return
+				for _, cookie := range response.Cookies() {
+					if cookie.Name == h.server.ssoCookieName() && cookie.Value != "" {
+						if got := h.request("GET", "/api/mail", cookie.Value, ""); got.Code != 403 {
+							t.Fatalf("got %d, %s", got.Code, got.Body)
+						}
+						return
+					}
+				}
+				t.Fatal("missing activation cookie")
 			}
 			if !strings.Contains(location, "sso_error="+testCase.code) {
 				t.Fatalf("wrong redirect for %s", testCase.code)

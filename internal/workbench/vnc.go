@@ -76,6 +76,10 @@ func (s *Server) streamVNCOverSSH(w http.ResponseWriter, r *http.Request, args .
 		return
 	}
 	defer func() { cancel(); _ = cmd.Wait() }()
+	if !desktopStreamReady(ctx, reader, cancel) {
+		http.Error(w, errDesktopIsolation.Error(), 409)
+		return
+	}
 	s.streamVNC(w, r, reader, writer, func() { cancel(); _ = writer.Close(); _ = reader.Close() })
 }
 
@@ -83,6 +87,10 @@ func (s *Server) streamVNC(w http.ResponseWriter, r *http.Request, reader io.Rea
 	var once sync.Once
 	closeRemote := func() { once.Do(closeTransport) }
 	defer closeRemote()
+	if r.Context().Err() != nil {
+		http.Error(w, "画面连接已取消", http.StatusConflict)
+		return
+	}
 	ws, e := s.upgrade(w, r)
 	if e != nil {
 		return

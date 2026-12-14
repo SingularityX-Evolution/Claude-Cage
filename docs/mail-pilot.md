@@ -13,15 +13,28 @@ the browser.
 
 | Variable | Meaning |
 | --- | --- |
-| `LOCAL_MAIL_WATCH_BASE_URL` | Administrator-configured service origin. HTTPS is required except on loopback, including the pilot SSH forward. |
+| `LOCAL_MAIL_WATCH_BASE_URL` | SSO requires the configured private Tailcat service origin. |
 | `LOCAL_MAIL_WATCH_TOKEN` | Service-to-service bearer token. |
 | `CAGE_MAIL_TEST_ENTRY` | Set to `1` to expose the isolated test-task binding entry. Leave unset in production. |
 
-The pilot uses a [fixed SSH loopback channel](mail-watch-channel.md). Changing
-the endpoint or credential requires a workbench restart. A request never follows a redirect, so the
-bearer token stays on the configured origin.
+The pilot uses the [host-native Tailcat private channel](mail-watch-channel.md)
+(`http://mailwatch.mini.tailcat`, mapped directly to Mac mini `18746` over
+userspace WireGuard with no TUN or `/etc/hosts`). Changing the endpoint or
+credential requires a workbench restart. A request never follows a redirect, so
+the bearer token stays on the configured origin.
 
-## Server-owned mailbox mapping
+## SSO activation and mail access
+
+Coordinate the [SSO migration](sso-casdoor.md) with the control plane.
+A verified employee session resolves its email over Tailcat using a separate
+`binding-resolver.key` proof. The resolve endpoint checks the subject header,
+timestamp, nonce and HMAC. It issues a 30-second grant bound to the subject,
+recipient and binding revision. Reads require the service bearer,
+`X-Cage-SSO-Email` and `X-Cage-Binding-Grant`. The service rechecks the enabled
+binding before returning long-poll results. Keep the resolver key on the
+trusted host and control plane only.
+
+## Legacy local mailbox mapping (no SSO authorization)
 
 `$CAGE_PROFILE/mail-identities.json` maps an existing Cage Claude account ID to
 the mailbox assigned to it. The administrator writes this file; no HTTP route
@@ -47,7 +60,66 @@ route, and the isolated test entry accepts only an account listed there and
 whose mailbox is also present in `accounts`. Public input never grants an
 account permission.
 
-## Managed task state
+## Continuous backfill and realtime cursor sync
+
+Instead of requiring operators or employees to manually start a 5-minute
+watch task before requesting a login email, `LocalMailWatch` and Cage run a
+continuous, strictly scoped backfill + `historyId` incremental sync pipeline:
+
+### Mac mini `LocalMailWatch` security boundary & sync contract
+
+1. **Delivery metadata**. The deployed sync worker uses enabled central
+   bindings. It checks Gmail metadata before requesting raw mail, rejecting
+   aggregator aliases, mixed recipients and missing or conflicting delivery
+   headers. Verify that the forwarding setup preserves an unambiguous managed
+   recipient in `To` and `Delivered-To` or `X-Original-To`.
+2. **Idempotent SQLite index & `0600` originals**: Verified managed messages
+   are written atomically as `0600` `<sha256>.eml` files under `originals/` and
+   indexed in `synced_messages` (`seq` monotonic cursor, `gmail_message_id`
+   `UNIQUE` for idempotent `INSERT OR IGNORE`).
+3. **Initial backfill + `historyId` incremental loop + `404` recovery**: On
+   first start (or when the managed allowlist fingerprint expands),
+   `LocalMailWatch` captures the current Gmail `historyId`, runs targeted
+   managed-recipient `messages.list` through the final page, persists the
+   baseline, then polls
+   `users.history.list(startHistoryId=..., historyTypes=['messageAdded'])`. If
+   Gmail returns `404` (expired `historyId`), it automatically runs an
+   idempotent recovery backfill and resets the cursor.
+4. **Per-recipient API** (bearer, subject and grant required):
+   - `GET /v1/mailbox/events?recipient=<addr>&after_seq=<seq>&limit=<n>[&wait_ms=<ms>]`
+     — requires a single managed `recipient` (`400`/`403` otherwise; no global
+     mailbox listing endpoint exists). Supports optional short long-poll
+     wakeup (`wait_ms`) for sub-second arrival notification.
+   - `GET /v1/mailbox/messages/<sha256-or-seq>/original?recipient=<addr>` —
+     verifies recipient ownership, SHA-256 integrity, and single-recipient `To`
+     header before returning `200 message/rfc822` with `X-Cage-Original-*`
+     headers.
+   - `GET /health` reports only coarse status (`service`, `gmail`, `sync`) and
+     never discloses aggregator or managed email addresses or tokens.
+   - Legacy `/v1/tasks*` routes require explicit `LOCAL_MAIL_WATCH_TEST_ENTRY=1` on the service. Leave this disabled in production.
+
+### Cage automatic background inbox sync
+
+- Under SSO, synchronization starts only after verified central activation.
+  Each mailbox partition uses the SHA-256 of the normalized recipient.
+  Cursors live at `$CAGE_PROFILE/mail/cursors/<partition>/<account-id>.json`.
+- Every downloaded original is re-validated (SHA-256, MIME, single-recipient
+  `To`) and stored atomically as `0600`
+  `$CAGE_PROFILE/mail/messages/<partition>/<account-id>/<sha256>.eml`.
+- Transient failures use exponential backoff without advancing the cursor;
+  restarts resume cleanly from the persisted `last_seq`.
+- Under SSO, `GET /api/mail`, `POST /api/mail/accounts/{id}/sync`,
+  `GET /api/mail/accounts/{id}/messages/{message}`, and
+  `POST /api/mail/accounts/{id}/messages/{message}/open-link` enforce strict
+  employee scoping (`401` unauthenticated, `403` unassigned/cross-employee or
+  disabled test account).
+- The 「用户消息」 tab opens directly into the live synced inbox without any
+  manual 5-minute watch button, renders sanitized HTML/text originals, and
+  opens official `https://claude.ai/magic-link#...` sign-in links in the
+  account's built-in Cage browser tab via `/mail-open` while redacting
+  fragments from tabs, events, history, and logs.
+
+## Managed task state (legacy compatibility)
 
 `$CAGE_PROFILE/mail-tasks.json` keeps the current task per account so a restart
 or a transient disconnect resumes the original Local Mail Watch task ID. The
@@ -101,7 +173,7 @@ A received, task-matched original is fetched automatically as described below
 and stored at:
 
 ```
-$CAGE_PROFILE/mail/messages/<account-id>/<sha256>.eml
+$CAGE_PROFILE/mail/messages/<partition>/<account-id>/<sha256>.eml
 ```
 
 An operator may still place an ordinary copy manually; the store accepts it the

@@ -2,7 +2,9 @@ package workbench
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"mime"
@@ -57,10 +59,31 @@ type mailMessageView struct {
 	Links    []string `json:"links"`
 }
 
+func mailboxPartition(recipient string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(recipient))))
+	return hex.EncodeToString(sum[:])
+}
+func (m *mailMessageStore) forRecipient(recipient string) *mailMessageStore {
+	return &mailMessageStore{root: filepath.Join(m.root, mailboxPartition(recipient)), recipient: recipient, partitioned: true, cache: map[string]cachedMailSummary{}}
+}
+func (m *mailMessageStore) accepts(data []byte) bool {
+	if !m.partitioned {
+		return true
+	}
+	msg, err := mail.ReadMessage(bytes.NewReader(data))
+	if err != nil || !validMailbox(m.recipient) || len(msg.Header["To"]) != 1 || len(msg.Header["Cc"])+len(msg.Header["Bcc"]) != 0 {
+		return false
+	}
+	to, err := msg.Header.AddressList("To")
+	return err == nil && len(to) == 1 && sameMailbox(to[0].Address, m.recipient)
+}
+
 type mailMessageStore struct {
-	mu    sync.Mutex
-	root  string
-	cache map[string]cachedMailSummary
+	recipient   string
+	partitioned bool
+	mu          sync.Mutex
+	root        string
+	cache       map[string]cachedMailSummary
 }
 
 type cachedMailSummary struct {
@@ -110,12 +133,15 @@ func (m *mailMessageStore) list(accountID string) []mailMessageSummary {
 			continue
 		}
 		key := accountID + "/" + id
-		if cached, ok := m.cache[key]; ok && cached.modTime == info.ModTime().UnixNano() && cached.size == info.Size() {
+		if cached, ok := m.cache[key]; ok && !m.partitioned && cached.modTime == info.ModTime().UnixNano() && cached.size == info.Size() {
 			messages = append(messages, cached.summary)
 			continue
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
+			continue
+		}
+		if !m.accepts(data) {
 			continue
 		}
 		summary, err := parseMailSummary(id, data, info.ModTime())
@@ -160,6 +186,9 @@ func (m *mailMessageStore) read(accountID, id string) (mailMessageView, error) {
 	if err != nil {
 		return mailMessageView{}, errors.New("邮件副本无法读取")
 	}
+	if !m.accepts(data) {
+		return mailMessageView{}, errMailOriginalInvalid
+	}
 	return parseMailMessage(accountID, id, data, info.ModTime())
 }
 
@@ -176,6 +205,9 @@ func (m *mailMessageStore) writeOriginal(accountID, id string, data []byte) (boo
 	}
 	if len(data) == 0 || len(data) > mailMessageMaxBytes {
 		return false, errors.New("邮件副本大小无效")
+	}
+	if !m.accepts(data) {
+		return false, errMailOriginalInvalid
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false, errors.New("无法创建邮件目录")

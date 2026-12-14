@@ -39,12 +39,26 @@ export class BrowserVisibility {
     return result;
   }
 
+  // Lightweight self-healing check while visible: makes zero window mutations
+  // when every mapped window is already fullscreen, and pulls any drifted
+  // (normal/maximized) window back to fullscreen with active-window focus.
+  healFullscreen() {
+    const result = this.queue.catch(() => {}).then(() => this.healVisible());
+    this.queue = result;
+    return result;
+  }
+
   activate(targetId) {
     const result = this.queue.catch(() => {}).then(async () => {
       await this.cdp("Target.activateTarget", { targetId });
       if (this.visible || !await this.canHide()) {
         const { windowId, bounds } = await this.cdp("Browser.getWindowForTarget", { targetId });
-        await this.ensureFullscreen(windowId, bounds);
+        const changed = await this.ensureFullscreen(windowId, bounds, { targetId });
+        if (changed) {
+          await this.cdp("Target.activateTarget", { targetId }).catch(() => {});
+          const rechecked = await this.cdp("Browser.getWindowForTarget", { targetId });
+          await this.ensureFullscreen(rechecked.windowId, rechecked.bounds, { targetId });
+        }
       } else {
         await this.apply();
       }
@@ -53,7 +67,7 @@ export class BrowserVisibility {
     return result;
   }
 
-  async ensureFullscreen(windowId, bounds) {
+  async ensureFullscreen(windowId, bounds, { targetId = "" } = {}) {
     if (bounds.windowState === "fullscreen") return false;
     if (bounds.windowState === "minimized") {
       await this.setBounds(windowId, { windowState: "normal" }, { allowMaximized: true });
@@ -61,12 +75,27 @@ export class BrowserVisibility {
     try {
       await this.setBounds(windowId, { windowState: "fullscreen" });
     } catch (error) {
-      // Restoring a minimized window can leave it maximized. Some Chromium
-      // versions require an observed normal state before entering fullscreen.
+      // Restoring a minimized window can leave it maximized, or Openbox can
+      // ignore a fullscreen request on an unfocused/newly-unminimized window
+      // while leaving it normal. Re-read current state and recover cleanly.
       const { bounds: current } = await this.cdp("Browser.getWindowBounds", { windowId });
-      if (current.windowState !== "maximized") throw error;
-      await this.setBounds(windowId, { windowState: "normal" });
-      await this.setBounds(windowId, { windowState: "fullscreen" });
+      if (current.windowState === "fullscreen") return true;
+      if (current.windowState === "maximized") {
+        await this.setBounds(windowId, { windowState: "normal" });
+        await this.setBounds(windowId, { windowState: "fullscreen" });
+        return true;
+      }
+      if (current.windowState === "normal" || current.windowState === "minimized") {
+        if (targetId) {
+          await this.cdp("Target.activateTarget", { targetId }).catch(() => {});
+        }
+        if (current.windowState === "minimized") {
+          await this.setBounds(windowId, { windowState: "normal" }, { allowMaximized: true });
+        }
+        await this.setBounds(windowId, { windowState: "fullscreen" });
+        return true;
+      }
+      throw error;
     }
     return true;
   }
@@ -85,34 +114,112 @@ export class BrowserVisibility {
     throw new Error("Browser window did not change state");
   }
 
-  async apply() {
-    const visible = this.visible || !await this.canHide();
+  async collectWindows() {
+    const active = this.activeTarget();
     const windows = new Map();
+    let firstError = null;
     for (const targetId of this.targets()) {
       try {
-        const window = await this.cdp("Browser.getWindowForTarget", { targetId });
-        windows.set(window.windowId, window.bounds);
-      } catch (error) {
-        if (this.targets().includes(targetId)) throw error;
-      }
-    }
-    let unminimized = false;
-    for (const [windowId, bounds] of windows) {
-      if (visible) {
-        if (bounds.windowState === "minimized") unminimized = true;
-        await this.ensureFullscreen(windowId, bounds);
-      } else if (bounds.windowState !== "minimized") {
-        if (bounds.windowState !== "normal") {
-          await this.setBounds(windowId, { windowState: "normal" }, { allowMaximized: true });
+        const win = await this.cdp("Browser.getWindowForTarget", { targetId });
+        const existing = windows.get(win.windowId);
+        if (!existing || targetId === active) {
+          windows.set(win.windowId, { bounds: win.bounds, targetId });
         }
-        await this.setBounds(windowId, { windowState: "minimized" });
+      } catch (error) {
+        if (!firstError && this.targets().includes(targetId)) firstError = error;
       }
     }
-    if (visible && unminimized && windows.size > 1) {
-      const active = this.activeTarget();
-      if (active && this.targets().includes(active)) {
-        await this.cdp("Target.activateTarget", { targetId: active }).catch(() => {});
+    return { windows, active, firstError };
+  }
+
+  async healVisible() {
+    if (!this.visible && await this.canHide()) return false;
+    const { windows, active } = await this.collectWindows();
+    let drifted = false;
+    for (const entry of windows.values()) {
+      if (entry.bounds.windowState !== "fullscreen") {
+        drifted = true;
+        break;
       }
     }
+    if (!drifted) return false;
+    await this.applyWindows(windows, active, true);
+    return true;
+  }
+
+  async applyWindows(windows, active, visible) {
+    // Process non-active windows first when restoring/showing so the active
+    // window transitions last and finishes on top in the window manager.
+    const entries = [...windows.entries()];
+    if (visible && active) {
+      entries.sort(([, a], [, b]) => {
+        const aActive = a.targetId === active ? 1 : 0;
+        const bActive = b.targetId === active ? 1 : 0;
+        return aActive - bActive;
+      });
+    }
+
+    let unminimized = false;
+    let changed = false;
+    let activeError = null;
+    let otherError = null;
+    let activeWindowId = null;
+
+    for (const [windowId, entry] of entries) {
+      const isActive = Boolean(active) && entry.targetId === active;
+      if (isActive) activeWindowId = windowId;
+      try {
+        if (visible) {
+          if (entry.bounds.windowState === "minimized") unminimized = true;
+          if (await this.ensureFullscreen(windowId, entry.bounds, { targetId: entry.targetId })) {
+            changed = true;
+          }
+        } else if (entry.bounds.windowState !== "minimized") {
+          if (entry.bounds.windowState !== "normal") {
+            await this.setBounds(windowId, { windowState: "normal" }, { allowMaximized: true });
+          }
+          await this.setBounds(windowId, { windowState: "minimized" });
+          changed = true;
+        }
+      } catch (error) {
+        if (isActive) activeError = error;
+        else if (!otherError) otherError = error;
+      }
+    }
+
+    if (visible && active && this.targets().includes(active) &&
+        (unminimized || changed || activeError || windows.size > 1)) {
+      let activeNeedsReassert = unminimized || changed || Boolean(activeError);
+      if (!activeNeedsReassert && activeWindowId !== null) {
+        const current = windows.get(activeWindowId);
+        activeNeedsReassert = Boolean(current && current.bounds.windowState !== "fullscreen");
+      }
+      if (activeNeedsReassert) {
+        try {
+          await this.cdp("Target.activateTarget", { targetId: active });
+          const win = await this.cdp("Browser.getWindowForTarget", { targetId: active });
+          await this.ensureFullscreen(win.windowId, win.bounds, { targetId: active });
+          activeError = null;
+        } catch (error) {
+          if (!activeError) activeError = error;
+        }
+      }
+    }
+
+    if (activeError) throw activeError;
+    if (otherError) throw otherError;
+  }
+
+  async apply() {
+    const visible = this.visible || !await this.canHide();
+    const { windows, active, firstError } = await this.collectWindows();
+    let applyError = null;
+    try {
+      await this.applyWindows(windows, active, visible);
+    } catch (error) {
+      applyError = error;
+    }
+    if (applyError) throw applyError;
+    if (firstError) throw firstError;
   }
 }

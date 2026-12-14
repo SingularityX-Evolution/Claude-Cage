@@ -42,6 +42,10 @@ func (s *Server) launchFrom(w http.ResponseWriter, initiator, kind string, run f
 
 func (s *Server) launchFromTarget(w http.ResponseWriter, initiator, kind, target string, run func() error) {
 	job, err := s.submitJobWithInitiatorTarget(initiator, kind, target, run)
+	jobReply(w, job, err)
+}
+
+func jobReply(w http.ResponseWriter, job Job, err error) {
 	switch {
 	case errors.Is(err, errJobsClosed):
 		http.Error(w, "后台正在更新，请重新打开 Cage。", http.StatusServiceUnavailable)

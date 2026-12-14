@@ -1,6 +1,7 @@
-import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useState } from "react";
-import { LogIn, LogOut, LoaderCircle, ShieldCheck } from "lucide-react";
-import { api } from "./api";
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Check, Copy, LogIn, LogOut, LoaderCircle, RefreshCw, ShieldAlert, ShieldCheck, WifiOff } from "lucide-react";
+import { api, writeClipboard } from "./api";
+import { copyTextWithFallback } from "./assigned-email.mjs";
 import { getClientContext, setClientContext } from "./client-context.mjs";
 import { useTranslation } from "./interface-language.mjs";
 import { employeeEmail, employeeName, loginPath, ssoErrorText } from "./sso.mjs";
@@ -109,6 +110,74 @@ function SSOEmployeeBar({ employee, busy, onLogout }) {
   );
 }
 
+export function SSOUnactivatedScreen({ employee, activation, busy, refreshing, refreshError, onRefresh, onLogout, onCopyEmail }) {
+  const tr = useTranslation();
+  const [copied, setCopied] = useState(false);
+  const timer = useRef();
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const email = activation?.ssoEmail || employeeEmail(employee);
+  const unreachable = activation?.status === "unreachable";
+  const handleCopy = async () => {
+    if (!email) return;
+    const ok = onCopyEmail
+      ? await onCopyEmail(email)
+      : await copyTextWithFallback(email, { writeClipboardFn: writeClipboard });
+    if (ok !== false) {
+      clearTimeout(timer.current);
+      setCopied(true);
+      timer.current = setTimeout(() => setCopied(false), 2000);
+    }
+  };
+  return (
+    <div className="sso-shell">
+      <main className="sso-gate">
+        <header className="sso-brand">
+          <img src={logo} alt="" />
+          <strong>Cage</strong>
+          <span>{tr("账号激活状态")}</span>
+        </header>
+        <section className="sso-card sso-unactivated-card" aria-labelledby="sso-unactivated-title">
+          <div className={`sso-badge${unreachable ? " sso-badge--warn" : " sso-badge--alert"}`} aria-hidden="true">
+            {unreachable ? <WifiOff size={26} /> : <ShieldAlert size={26} />}
+          </div>
+          <h1 id="sso-unactivated-title">
+            {unreachable ? tr("暂时无法连接账号激活校验服务") : tr("Claude 账号暂未激活，请联系管理员")}
+          </h1>
+          <p className="sso-intro">
+            {unreachable
+              ? tr("暂时无法连接账号激活校验服务，请检查网络或稍后重试。")
+              : tr("你的企业飞书账号已登录成功，但尚未配置可用的已激活 Claude 邮箱，请联系管理员在后台为你绑定后点击刷新即可使用。")}
+          </p>
+          {email && (
+            <div className="sso-unactivated-email" role="group" aria-label={tr("当前飞书邮箱")}>
+              <span className="sso-unactivated-email-label">{tr("当前飞书邮箱")}</span>
+              <div className="sso-unactivated-email-row">
+                <code dir="ltr">{email}</code>
+                <button type="button" className={`sso-copy-email${copied ? " is-copied" : ""}`} onClick={handleCopy}>
+                  {copied ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copied ? tr("已复制") : tr("复制飞书邮箱")}</span>
+                </button>
+              </div>
+            </div>
+          )}
+          {refreshError && <p className="sso-error" role="alert">{refreshError}</p>}
+          <div className="sso-unactivated-actions">
+            <button type="button" className="sso-login" disabled={busy || refreshing} onClick={onRefresh}>
+              {refreshing ? <LoaderCircle size={17} className="sso-spin" /> : <RefreshCw size={17} />}
+              <span>{tr("重新检查激活状态")}</span>
+            </button>
+            <button type="button" className="sso-secondary-btn" disabled={busy || refreshing} onClick={onLogout}>
+              <LogOut size={16} />
+              <span>{tr("退出登录")}</span>
+            </button>
+          </div>
+        </section>
+      </main>
+      <SSOEmployeeBar employee={employee} busy={busy} onLogout={onLogout} />
+    </div>
+  );
+}
+
 // SSOGate renders the employee sign-in page when the trusted server has SSO
 // enabled, and otherwise returns its children untouched so local workbenches
 // stay backward compatible.
@@ -118,13 +187,19 @@ export function SSOGate({ children }) {
   const [loadError, setLoadError] = useState(false);
   const [errorCode, setErrorCode] = useState(readErrorCode);
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState("");
 
+  const revision = useRef(0);
   const load = useCallback(async () => {
+    const current = ++revision.current;
     try {
       const value = await api("/sso/status");
+      if (current !== revision.current) return;
       if (typeof value?.enabled === "boolean") {
         setStatus(value);
         setLoadError(false);
+        setRefreshError("");
       } else {
         setLoadError(true);
       }
@@ -133,6 +208,24 @@ export function SSOGate({ children }) {
     }
   }, []);
 
+  const refreshBinding = useCallback(async () => {
+    const current = ++revision.current;
+    setRefreshing(true);
+    setRefreshError("");
+    try {
+      const value = await api("/sso/refresh-binding", {});
+      if (current !== revision.current) return;
+      if (typeof value?.enabled === "boolean") {
+        setStatus(value);
+        setLoadError(false);
+      }
+    } catch (e) {
+      setRefreshError(e?.message || tr("暂时无法连接账号激活校验服务，请检查网络或稍后重试。"));
+    } finally {
+      setRefreshing(false);
+    }
+  }, [tr]);
+
   useEffect(() => {
     if (errorCode) clearErrorParam();
     void load();
@@ -140,11 +233,22 @@ export function SSOGate({ children }) {
 
   useEffect(() => {
     if (!status?.authenticated) return;
-    window.addEventListener("cage-sso-required", load);
+    const inactive = () => {
+      ++revision.current;
+      setStatus(previous => ({ ...previous, employee: { ...previous.employee, accounts: [] },
+        claudeActivation: { activated: false, status: "disabled" } }));
+    };
+    const signedOut = () => {
+      setStatus({ enabled: true, authenticated: false });
+      void load();
+    };
+    window.addEventListener("cage-sso-inactive", inactive);
+    window.addEventListener("cage-sso-required", signedOut);
     const timer = setTimeout(load, Math.max(0, (status.employee.expires_at + 1) * 1000 - Date.now()));
     return () => {
       clearTimeout(timer);
-      window.removeEventListener("cage-sso-required", load);
+      window.removeEventListener("cage-sso-required", signedOut);
+      window.removeEventListener("cage-sso-inactive", inactive);
     };
   }, [status, load]);
 
@@ -177,6 +281,19 @@ export function SSOGate({ children }) {
   if (!status.authenticated) {
     return <SSOEntry error={errorCode ? tr(ssoErrorText(errorCode)) : loadError ? tr(ssoErrorText("provider")) : ""}
       busy={busy} onLogin={login} onRetry={() => { setErrorCode(""); setLoadError(false); void load(); }} configError={false} />;
+  }
+  if (status.claudeActivation && status.claudeActivation.activated !== true) {
+    return (
+      <SSOUnactivatedScreen
+        employee={status.employee}
+        activation={status.claudeActivation}
+        busy={busy}
+        refreshing={refreshing}
+        refreshError={refreshError}
+        onRefresh={refreshBinding}
+        onLogout={logout}
+      />
+    );
   }
   if (status.employee.is_admin) return children;
   return (

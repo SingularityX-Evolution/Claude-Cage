@@ -181,6 +181,24 @@ func (list *claudeAccountList) deleteDesktop(id string) bool {
 	return true
 }
 
+// Register only the account's own private desktop. The guest migrates an
+// active legacy unit under its launch lock when this profile is opened.
+func (list *claudeAccountList) ensureBrowserProfile(id string) (string, error) {
+	a := list.find(id)
+	if a == nil || !validClaudeID(id) || a.Source != "managed" || a.DesktopInstanceID == "default" || a.DesktopDedicatedNetwork {
+		return "", errors.New("请使用独立账号和账号出口创建浏览器")
+	}
+	entry, err := list.createDesktop(id)
+	if err != nil {
+		return "", err
+	}
+	if !validClaudeID(entry.ID) || list.desktopOwner(entry.ID) != a || list.DesktopRedirects[entry.ID] != "" || list.PendingDesktop == entry.ID {
+		return "", errors.New("账号浏览器归属无效")
+	}
+	a.BrowserProfile = true
+	return entry.ID, nil
+}
+
 func (list *claudeAccountList) createDesktop(account string) (desktopEntry, error) {
 	if account == "" {
 		if list.PendingDesktop == "" {
@@ -296,7 +314,7 @@ func (s *Server) newAccountDesktop(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	jsonReply(w, entry)
+	jsonReply(w, s.desktopForContext(r.Context(), entry))
 }
 
 func (s *Server) updateAccountDesktopMetadata(w http.ResponseWriter, r *http.Request) {
@@ -349,7 +367,7 @@ func (s *Server) updateAccountDesktopMetadata(w http.ResponseWriter, r *http.Req
 		requestError(w, err)
 		return
 	}
-	jsonReply(w, entry)
+	jsonReply(w, s.desktopForContext(r.Context(), entry))
 }
 
 func (s *Server) deleteAccountDesktop(w http.ResponseWriter, r *http.Request) {
@@ -703,7 +721,7 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 		e.Running = observed[id].Running
 		e.Generation = observed[id].Generation
 		e.BrowserOnly = observed[id].BrowserOnly
-		instances = append(instances, e)
+		instances = append(instances, s.desktopForContext(r.Context(), e))
 	}
 	if !scoped && list.hasDefaultDesktop() {
 		add("default")
@@ -713,7 +731,7 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		e := desktopEntry{ID: a.ID, AccountID: a.ID, Number: a.Number, Label: a.Label, Dedicated: a.DesktopDedicatedNetwork || a.ProxyNodeID != "", Running: observed[a.DesktopInstanceID].Running}
-		accounts = append(accounts, e)
+		accounts = append(accounts, s.desktopForContext(r.Context(), e))
 		if a.DesktopInstanceID != "" && a.DesktopInstanceID != "default" {
 			add(a.DesktopInstanceID)
 		}

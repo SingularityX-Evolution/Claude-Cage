@@ -27,7 +27,8 @@ import (
 )
 
 type accountRecord struct {
-	Recovery *accountRecovery `json:"recovery,omitempty"`
+	WorkspaceBinding []byte           `json:"workspace_binding,omitempty"`
+	Recovery         *accountRecovery `json:"recovery,omitempty"`
 	// MacLogin is the sealed login of the removed macOS guest. It is carried
 	// through every rewrite unread, so an existing record loses nothing.
 	MacLogin              json.RawMessage          `json:"mac_login,omitempty"`
@@ -152,6 +153,7 @@ func sealAccountKey(record *accountRecord, password string, key []byte) error {
 		return err
 	}
 	record.SealedKey = aead.Seal(nil, record.Nonce, key, []byte("Cage local account v1"))
+	record.WorkspaceBinding = workspaceBinding(record, key)
 	return nil
 }
 
@@ -308,6 +310,9 @@ func (a *localAccount) createAccount(name, password, avatar string) (string, err
 	defer a.mu.Unlock()
 	if a.record != nil {
 		return "", errors.New("此配置已创建本地账户，请登录")
+	}
+	if err := a.checkStandaloneCreation(); err != nil {
+		return "", err
 	}
 	key := make([]byte, 32)
 	if _, err = rand.Read(key); err != nil {

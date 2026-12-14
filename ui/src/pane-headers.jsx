@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Columns2, Rows2, Archive, ArrowLeft, ArrowRight, ChevronRight, FolderOpen,
+import { Columns2, Rows2, Archive, ArrowLeft, ArrowRight, Check, ChevronRight, ClipboardPaste, Copy, FolderOpen,
   Globe2, Cookie, Settings, Puzzle, ScanEye, Maximize2, MoreHorizontal, PanelLeftOpen, Plus, RefreshCw, X } from "lucide-react";
 import { BrowserVaultBar } from "./password-vault";
 import { WorkspaceTabs } from "./workspace-tabs";
@@ -96,9 +96,68 @@ export function BrowserTabRail({ tabs, metadata, active, ready, busy, splitDrag,
   </aside>;
 }
 
+export function AssignedEmailBanner({ email, ready = true, busy = false, onCopy, onPaste }) {
+  const tr = useTranslation();
+  const [feedback, setFeedback] = useState("");
+  const timer = useRef();
+  useEffect(() => () => clearTimeout(timer.current), []);
+  if (!email) return null;
+  const flash = (kind) => {
+    clearTimeout(timer.current);
+    setFeedback(kind);
+    timer.current = setTimeout(() => setFeedback(""), 2200);
+  };
+  const handleCopy = async () => {
+    if (!onCopy) return;
+    setFeedback("");
+    const ok = await onCopy(email);
+    if (ok !== false) flash("copied");
+  };
+  const handlePaste = async () => {
+    if (!onPaste) return;
+    setFeedback("");
+    const ok = await onPaste(email);
+    if (ok !== false) flash("pasted");
+  };
+  return (
+    <div className="browser-assigned-email-bar" role="region" aria-label={tr("分配登录邮箱")}>
+      <div className="browser-assigned-email-info">
+        <span className="browser-assigned-email-label">{tr("分配登录邮箱")}：</span>
+        <code className="browser-assigned-email-value" title={email} dir="ltr">{email}</code>
+        <span className="browser-assigned-email-hint">{tr("仅限使用此邮箱登录")}</span>
+      </div>
+      <div className="browser-assigned-email-actions">
+        <button
+          type="button"
+          className={`browser-assigned-email-btn${feedback === "copied" ? " is-done" : ""}`}
+          disabled={busy}
+          aria-label={tr("复制邮箱")}
+          title={tr("复制邮箱")}
+          onClick={handleCopy}
+        >
+          {feedback === "copied" ? <Check size={13} /> : <Copy size={13} />}
+          <span>{feedback === "copied" ? tr("已复制") : tr("复制邮箱")}</span>
+        </button>
+        <button
+          type="button"
+          className={`browser-assigned-email-btn is-primary${feedback === "pasted" ? " is-done" : ""}`}
+          disabled={!ready || busy}
+          aria-label={tr("填入输入框")}
+          title={tr("请先点击页面中的邮箱输入框，再点此按钮粘贴")}
+          onClick={handlePaste}
+        >
+          {feedback === "pasted" ? <Check size={13} /> : <ClipboardPaste size={13} />}
+          <span>{feedback === "pasted" ? tr("已粘贴") : tr("填入输入框")}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready, busy, focused, compact, triggerRef, vertical,
   sidebarButton, exitButton, splitDrag, onSelect, onClose, onRename, onPin, onReorder, onNew,
-  location, menu, back, forward, action, onNavigate, onOpen, onNewPrivate, onNewRegular, onCloseBrowser, onSettings, onReload, downloads, onStatus, onEditor, onRecover, recoveringEditor }) {
+  location, menu, back, forward, action, onNavigate, onOpen, onNewPrivate, onNewRegular, onCloseBrowser, onSettings, onReload, downloads, onStatus, onEditor, onRecover, recoveringEditor,
+  assignedEmail, onCopyAssignedEmail, onPasteAssignedEmail }) {
   const tr = useTranslation();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [cookiesOpen, setCookiesOpen] = useState(false);
@@ -237,6 +296,15 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
     </div>
     {cookiesOpen && <BrowserCookies key={`${tab.id}:${tab.url}`} tab={tab} onClose={() => { setCookiesOpen(false); toolsTrigger.current?.focus(); }} />}
     {tab.incognito && <p className="browser-private-note">{tab.login ? tr("本次授权使用独立的无痕会话，授权结束后清理。") : tr("无痕会话 · 关闭全部无痕标签后清理网站数据；下载和主动保存的收藏会保留。")}</p>}
+    {assignedEmail && (tab.login || tab.incognito || tab.accountId || tab.assignedEmail) && (
+      <AssignedEmailBanner
+        email={assignedEmail}
+        ready={ready}
+        busy={busy}
+        onCopy={onCopyAssignedEmail}
+        onPaste={onPasteAssignedEmail}
+      />
+    )}
     {menu}
     {busy && <div className="progress-line" />}
   </header>;

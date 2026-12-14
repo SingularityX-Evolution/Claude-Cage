@@ -26,6 +26,7 @@ type DesktopResult struct {
 	URL        string             `json:"url,omitempty"`
 	Message    string             `json:"message,omitempty"`
 	Legacy     bool               `json:"legacy,omitempty"`
+	SSO        bool               `json:"sso,omitempty"`
 	Controller ControllerIdentity `json:"controller"`
 }
 type controllerClient struct {

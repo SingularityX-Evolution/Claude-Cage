@@ -39,6 +39,7 @@ type claudeAccount struct {
 	ProfileID               string              `json:"profile_id,omitempty"`
 	Enabled                 bool                `json:"enabled"`
 	Status                  string              `json:"status"`
+	BoundMailbox            string              `json:"bound_mailbox,omitempty"`
 	Email                   string              `json:"email,omitempty"`
 	Organization            string              `json:"organization,omitempty"`
 	Plan                    string              `json:"plan,omitempty"`
@@ -394,7 +395,7 @@ func (list claudeAccountList) observe(id string, observed claudeGuestSnapshot, n
 		return nil
 	}
 	organization := strings.TrimSpace(observed.Organization)
-	if a.Email != "" && (!strings.EqualFold(a.Email, email) || a.Organization != organization) {
+	if (a.BoundMailbox != "" && !sameMailbox(a.BoundMailbox, email)) || a.Email != "" && (!strings.EqualFold(a.Email, email) || a.Organization != organization) {
 		a.Status = "changed"
 		return nil
 	}

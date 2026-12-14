@@ -34,6 +34,7 @@ type ssoPending struct {
 // unlocked, the employee session decides which managed accounts and mailboxes
 // the request may reach.
 type ssoSession struct {
+	binding       *bindingEpoch
 	lifetime      context.Context
 	cancel        context.CancelFunc
 	Subject       string
@@ -158,6 +159,25 @@ func (s *ssoStore) get(token string) (ssoSession, bool) {
 		return ssoSession{}, false
 	}
 	return session, true
+}
+
+func (s *ssoStore) updateAccounts(token string, accounts map[string]string, binding *bindingEpoch) {
+	if token == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.sessions[token]
+	if !ok {
+		return
+	}
+	cloned := make(map[string]string, len(accounts))
+	for k, v := range accounts {
+		cloned[k] = v
+	}
+	session.Accounts = cloned
+	session.binding = binding
+	s.sessions[token] = session
 }
 
 func (s *ssoStore) delete(token string) {

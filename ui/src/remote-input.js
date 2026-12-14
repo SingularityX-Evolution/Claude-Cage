@@ -52,6 +52,7 @@ export function installRemoteInput(
     lateSymbolComposition = false,
     pendingText = "",
     pendingTimer,
+    macPasteFallbackTimer,
     clickedField = false,
     disposed = false;
   const target = document.createElement("textarea");
@@ -555,19 +556,44 @@ export function installRemoteInput(
     waitForCopy();
   };
   const paste = (text) => {
-    if (disposed) return;
+    if (disposed) return Promise.resolve(false);
     flushText();
     pending++;
     say("正在粘贴…");
     transport.focus();
-    transport.pasteText(text).then(
+    return transport.pasteText(text).then(
       () => {
         pending--;
         say(pending ? "正在粘贴…" : "已粘贴");
+        return true;
       },
       () => {
         pending--;
         say("粘贴连接未就绪，请重新连接画面后重试");
+        return false;
+      },
+    );
+  };
+  const pasteNative = (text) => {
+    if (disposed) return Promise.resolve(false);
+    flushText();
+    pending++;
+    say("正在粘贴…");
+    transport.focus();
+    const run = typeof transport.pasteNativeText === "function"
+      ? transport.pasteNativeText(text)
+      : transport.pasteText(text);
+    return Promise.resolve(run).then(
+      (ok) => {
+        pending--;
+        const succeeded = ok !== false;
+        say(succeeded ? (pending ? "正在粘贴…" : "已粘贴") : "粘贴连接未就绪，请重新连接画面后重试");
+        return succeeded;
+      },
+      () => {
+        pending--;
+        say("粘贴连接未就绪，请重新连接画面后重试");
+        return false;
       },
     );
   };
@@ -601,9 +627,15 @@ export function installRemoteInput(
     if (sharedClipboard()) {
       const id = getTargetId();
       say("正在粘贴…");
+      let syncFailed = false;
       return transport.runKeyAction(async sendKey => {
         const before = await caretRect?.();
-        await syncClipboard();
+        try {
+          await syncClipboard();
+        } catch (error) {
+          syncFailed = true;
+          throw error;
+        }
         const after = await caretRect?.();
         if (disposed || !isActive() || id !== getTargetId() ||
             (before?.available && (!after?.available || before.context !== after.context))) {
@@ -611,7 +643,13 @@ export function installRemoteInput(
         }
         for (const key of shortcutKeys("v", shift)) await sendKey(...key);
         say("已粘贴");
-      }).catch(error => say(error.message || "剪贴板尚未同步，请重新复制后重试"));
+      }).catch(error => {
+        if (syncFailed && !disposed && isActive()) {
+          const preparation = preparePaste?.();
+          return receive(readClipboardContent(), preparation);
+        }
+        say(error.message || "剪贴板尚未同步，请重新复制后重试");
+      });
     }
     const preparation = preparePaste?.();
     return receive(readClipboardContent(), preparation);
@@ -734,12 +772,20 @@ export function installRemoteInput(
         event.stopImmediatePropagation();
         handled.add(code);
         if (key === "v") {
-          if (nativeAvailable() || event.key.toLowerCase() !== "v") {
+          clearTimeout(macPasteFallbackTimer);
+          if (nativeAvailable() || sharedClipboard() || event.key.toLowerCase() !== "v") {
             event.preventDefault();
             void readAndPaste(event.shiftKey);
           } else {
+            const shift = event.shiftKey;
             target.value = "";
             target.focus({ preventScroll: true });
+            if (mapping && event.metaKey) {
+              macPasteFallbackTimer = setTimeout(() => {
+                macPasteFallbackTimer = undefined;
+                if (!disposed && isActive()) void readAndPaste(shift);
+              }, 60);
+            }
           }
         } else {
           event.preventDefault();
@@ -851,6 +897,8 @@ export function installRemoteInput(
     "paste",
     (event) => {
       if (!isActive() || (!focused() && event.target !== target)) return;
+      clearTimeout(macPasteFallbackTimer);
+      macPasteFallbackTimer = undefined;
       event.preventDefault();
       event.stopImmediatePropagation();
       const files = transferFiles(event.clipboardData);
@@ -886,6 +934,7 @@ export function installRemoteInput(
     receiveCopy,
     readAndPaste,
     paste,
+    pasteNative,
     text: () => lastText,
     deactivate() {
       focusHandoff = null;
@@ -916,6 +965,7 @@ export function installRemoteInput(
       deactivateNative();
       clearTimeout(copyTimer);
       clearTimeout(caretTimer);
+      clearTimeout(macPasteFallbackTimer);
       release();
       listeners.forEach((remove) => remove());
       transport.setKeyboardTarget(null);

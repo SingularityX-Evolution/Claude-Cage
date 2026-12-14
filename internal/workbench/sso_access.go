@@ -13,7 +13,7 @@ type ssoEmployeeKey struct{}
 // including hijacked WebSockets, and never converts it into a local operator.
 func scopedEmployee(ctx context.Context) (ssoSession, bool) {
 	employee, ok := ctx.Value(ssoEmployeeKey{}).(ssoSession)
-	return employee, ok && !employee.IsAdmin
+	return employee, ok
 }
 
 func publicSSORequest(r *http.Request) bool {
@@ -94,4 +94,29 @@ func allowTerminal(w http.ResponseWriter, r *http.Request, t *terminalSession) b
 		return false
 	}
 	return true
+}
+
+// Called with the registry locked after a forced same-epoch resolution.
+// Recheck this exact session, not merely another session of the subject.
+// Release both locks before guest I/O so revocation can interrupt it.
+func (e ssoSession) desktopAuthorized(list *claudeAccountList, id string) bool {
+	b := e.binding
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.Err() != nil || b.grant == "" || !sameMailbox(b.subject, e.Email) || !e.ownsDesktop(list, id) {
+		return false
+	}
+	a := list.desktopOwner(id)
+	if !sameMailbox(a.BoundMailbox, b.mailbox) || !sameMailbox(e.mailbox(a.ID), b.mailbox) {
+		return false
+	}
+	b.sessions.mu.Lock()
+	defer b.sessions.mu.Unlock()
+	for _, live := range b.sessions.sessions {
+		if live.lifetime == e.lifetime && live.Subject == e.Subject && live.EmailVerified && sameMailbox(live.Email, b.subject) &&
+			live.lifetime.Err() == nil && b.sessions.clock().Before(live.Expires) && sameMailbox(live.mailbox(a.ID), b.mailbox) {
+			return true
+		}
+	}
+	return false
 }

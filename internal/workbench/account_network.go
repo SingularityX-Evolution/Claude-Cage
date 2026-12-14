@@ -250,15 +250,24 @@ func (s *Server) boundGuestAccount(id, subject string) (*claudeAccount, error) {
 }
 
 func (s *Server) prepareAccountRoute(ctx context.Context, a claudeAccount) error {
+	return s.prepareRoute(ctx, a, false)
+}
+
+func (s *Server) prepareRoute(ctx context.Context, a claudeAccount, desktop bool) error {
+	if a.BoundMailbox != "" {
+		if err := s.validateEmployeeEnvironment(&a); err != nil {
+			return err
+		}
+	}
 	if a.Environment != nil && a.Environment.RequireProxy {
 		if err := s.checkAccountBrowserNode(ctx, a.ProxyNodeID); err != nil {
 			return err
 		}
 	}
-	return s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID)
+	return s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID, desktop)
 }
 
-func (s *Server) ensureAccountNetwork(ctx context.Context, id, node string) error {
+func (s *Server) ensureAccountNetwork(ctx context.Context, id, node string, desktop bool) error {
 	if !validClaudeID(id) || !validClaudeID(node) || !s.accountDesktopsSupported() {
 		return errUnsupportedAccountNetwork
 	}
@@ -285,7 +294,18 @@ func (s *Server) ensureAccountNetwork(ctx context.Context, id, node string) erro
 		case <-old.done:
 		default:
 			if old.node == node {
-				return nil
+				if !desktop {
+					return nil
+				}
+				// A cached SSH channel alone does not prove that this guest
+				// has the callback relay and current cgroup rules.
+				probe := desktopIsolation + "\ndesktop_route " + id + " " + strconv.Itoa(old.pid)
+				if _, err := s.guest(ctx, probe); err == nil {
+					return nil
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
 			old.cancel()
 			select {

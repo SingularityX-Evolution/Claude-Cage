@@ -67,6 +67,114 @@
   border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
+.sso-badge--alert {
+  color: #b45309;
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  border-color: color-mix(in srgb, #f59e0b 32%, transparent);
+}
+
+.sso-badge--warn {
+  color: #dc2626;
+  background: color-mix(in srgb, #ef4444 12%, transparent);
+  border-color: color-mix(in srgb, #ef4444 30%, transparent);
+}
+
+.sso-unactivated-card {
+  width: min(100%, 480px);
+}
+
+.sso-unactivated-email {
+  margin: 0 0 20px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+  text-align: start;
+}
+
+.sso-unactivated-email-label {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.sso-unactivated-email-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sso-unactivated-email-row code {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--strong);
+  word-break: break-all;
+  user-select: all;
+}
+
+.sso-copy-email {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sso-copy-email:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sso-copy-email.is-copied {
+  border-color: #15803d;
+  color: #15803d;
+}
+
+.sso-unactivated-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sso-secondary-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sso-secondary-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sso-secondary-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .sso-card h1 {
   font-size: 24px;
   font-weight: 620;

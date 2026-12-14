@@ -75,7 +75,18 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 	if terminal.unregisteredAccount != nil {
 		a = *terminal.unregisteredAccount
 	}
-	if e, scoped := scopedEmployee(r.Context()); scoped && (!e.authorized(a.ID) || !a.BrowserProfile) {
+	if e, scoped := scopedEmployee(r.Context()); scoped {
+		if !e.authorized(a.ID) || terminal.unregisteredAccount != nil {
+			employeeDenied(w)
+			return
+		}
+		a, err = s.employeeBrowserAccount(e, a.ID)
+		if err != nil {
+			requestError(w, err)
+			return
+		}
+	}
+	if a.Source == "managed" && a.ProxyNodeID == "" {
 		employeeDenied(w)
 		return
 	}
@@ -93,7 +104,11 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		terminal.loginRequested = time.Now()
 		terminal.mu.Unlock()
 		w.Header().Set("Cache-Control", "no-store")
-		jsonReply(w, map[string]string{"desktop_instance_id": a.DesktopInstanceID, "account_id": a.ID})
+		reply := map[string]string{"desktop_instance_id": a.DesktopInstanceID, "account_id": a.ID}
+		if assigned := s.assignedMailboxForContext(r.Context(), a.ID); assigned != "" {
+			reply["assignedEmail"] = assigned
+		}
+		jsonReply(w, reply)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
@@ -142,9 +157,17 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Cage 浏览器未能打开授权页，请检查浏览器连接并重试", 502)
 		return
 	}
+	s.rememberLoginTab(tab.ID, a.ID)
 	terminal.mu.Lock()
 	terminal.loginRequested = time.Now()
 	terminal.mu.Unlock()
 	w.Header().Set("Cache-Control", "no-store")
-	jsonReply(w, map[string]any{"id": tab.ID, "incognito": !reuse})
+	reply := map[string]any{"id": tab.ID, "incognito": !reuse}
+	if validClaudeID(a.ID) {
+		reply["accountId"] = a.ID
+		if assigned := s.assignedMailboxForContext(r.Context(), a.ID); assigned != "" {
+			reply["assignedEmail"] = assigned
+		}
+	}
+	jsonReply(w, reply)
 }

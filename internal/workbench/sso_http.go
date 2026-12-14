@@ -30,10 +30,29 @@ type ssoEmployeeView struct {
 }
 
 type ssoStatusView struct {
-	Enabled       bool             `json:"enabled"`
-	Authenticated bool             `json:"authenticated"`
-	ConfigError   string           `json:"config_error,omitempty"`
-	Employee      *ssoEmployeeView `json:"employee,omitempty"`
+	Enabled          bool                  `json:"enabled"`
+	Authenticated    bool                  `json:"authenticated"`
+	ConfigError      string                `json:"config_error,omitempty"`
+	Employee         *ssoEmployeeView      `json:"employee,omitempty"`
+	ClaudeActivation *claudeActivationView `json:"claudeActivation,omitempty"`
+}
+
+func buildSSOEmployeeView(session ssoSession) *ssoEmployeeView {
+	employee := &ssoEmployeeView{
+		Subject:       session.Subject,
+		Email:         session.Email,
+		DisplayName:   session.DisplayName,
+		Title:         session.Title,
+		Tag:           session.Tag,
+		IsAdmin:       session.IsAdmin,
+		EmailVerified: session.EmailVerified,
+		Accounts:      []ssoEmployeeAccountView{},
+		ExpiresAt:     session.Expires.Unix(),
+	}
+	for accountID, mailbox := range session.Accounts {
+		employee.Accounts = append(employee.Accounts, ssoEmployeeAccountView{AccountID: accountID, Mailbox: mailbox})
+	}
+	return employee
 }
 
 // isSSOBootstrapPath lists the routes the browser must reach while it is not
@@ -61,31 +80,19 @@ func (s *Server) ssoStatus(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, view)
 		return
 	}
-	if service.identityErr != "" {
-		view.ConfigError = service.identityErr
-		jsonReply(w, view)
-		return
-	}
 	session, ok := s.ssoEmployeeSession(r)
 	if !ok {
 		jsonReply(w, view)
 		return
 	}
+	token := ""
+	if cookie, err := r.Cookie(s.ssoCookieName()); err == nil {
+		token = cookie.Value
+	}
+	session, activation := s.syncSessionWithActivation(r.Context(), token, session, false)
 	view.Authenticated = true
-	view.Employee = &ssoEmployeeView{
-		Subject:       session.Subject,
-		Email:         session.Email,
-		DisplayName:   session.DisplayName,
-		Title:         session.Title,
-		Tag:           session.Tag,
-		IsAdmin:       session.IsAdmin,
-		EmailVerified: session.EmailVerified,
-		Accounts:      []ssoEmployeeAccountView{},
-		ExpiresAt:     session.Expires.Unix(),
-	}
-	for accountID, mailbox := range session.Accounts {
-		view.Employee.Accounts = append(view.Employee.Accounts, ssoEmployeeAccountView{AccountID: accountID, Mailbox: mailbox})
-	}
+	view.ClaudeActivation = &activation
+	view.Employee = buildSSOEmployeeView(session)
 	jsonReply(w, view)
 }
 
@@ -97,10 +104,6 @@ func (s *Server) ssoLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	returnPath := safeSSOReturnPath(r.URL.Query().Get("return"))
 	if service.configErr != "" {
-		s.redirectSSOError(w, r, returnPath, "config")
-		return
-	}
-	if service.identityErr != "" {
 		s.redirectSSOError(w, r, returnPath, "config")
 		return
 	}
@@ -166,7 +169,7 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 		s.redirectSSOError(w, r, pending.returnPath, "denied")
 		return
 	}
-	if service.configErr != "" || service.identityErr != "" {
+	if service.configErr != "" {
 		s.redirectSSOError(w, r, pending.returnPath, "config")
 		return
 	}
@@ -211,28 +214,30 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 		s.redirectSSOError(w, r, pending.returnPath, "domain")
 		return
 	}
-	employee, ok := service.identities.find(subject, email, verified)
-	if !ok || len(employee.Accounts) == 0 {
-		http.Error(w, "未分配工作台账号，请联系管理员", http.StatusForbidden)
+	if !verified || !validMailbox(email) {
+		http.Error(w, "需要验证员工邮箱", http.StatusForbidden)
 		return
 	}
-	accounts := employee.authorizedAccounts()
+	// Operator privileges come from a separately provisioned OIDC subject,
+	// never from the legacy mailbox file.
+	adminSubject, _ := s.lookupEnv("CAGE_SSO_ADMIN_SUBJECT")
 	merged := mergeSSOClaims(claims, userinfo)
 	session := ssoSession{
 		Subject:       subject,
-		Email:         firstNonEmpty(email, canonicalEmployeeEmail(employee.Email)),
-		DisplayName:   firstNonEmpty(employee.DisplayName, claimsString(merged, "displayName", "DisplayName", "name", "Name")),
+		Email:         canonicalEmployeeEmail(email),
+		DisplayName:   claimsString(merged, "displayName", "DisplayName", "name", "Name"),
 		Title:         claimsString(merged, "title", "Title"),
 		Tag:           claimsString(merged, "tag", "Tag"),
-		IsAdmin:       employee.Role == "admin",
+		IsAdmin:       adminSubject != "" && subject == adminSubject,
 		EmailVerified: verified,
-		Accounts:      accounts,
+		Accounts:      map[string]string{},
 	}
 	token := service.sessions.create(session)
 	if token == "" {
 		http.Error(w, "登录人数已达上限，请稍后重试", http.StatusServiceUnavailable)
 		return
 	}
+	_, _ = s.syncSessionWithActivation(ctx, token, session, true)
 	s.setSSOCookie(w, r, token)
 	http.Redirect(w, r, pending.returnPath, http.StatusFound)
 }

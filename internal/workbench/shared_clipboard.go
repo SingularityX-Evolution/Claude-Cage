@@ -131,7 +131,11 @@ func (s *Server) clipboardCommand(ctx context.Context, operation string, selecti
 	default:
 		return nil, "", errors.New("剪贴板操作无效")
 	}
-	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
+	guard := desktopGuard(ctx)
+	if operation == "stream" {
+		guard = desktopStreamGuard(ctx)
+	}
+	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", guard+command)
 	if operation == "export" {
 		data, _ := json.Marshal(selection.Paths)
 		cmd.Stdin = bytes.NewReader(data)
@@ -388,6 +392,10 @@ func (s *Server) sharedDesktopClipboard(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	defer func() { cancel(); in.Close(); out.Close(); _ = cmd.Wait() }()
+	if !desktopStreamReady(ctx, out, cancel) {
+		http.Error(w, errDesktopIsolation.Error(), 409)
+		return
+	}
 	ws, err := s.upgrade(w, r)
 	if err != nil {
 		return
@@ -509,7 +517,13 @@ func (s *Server) clipboardArchive(w http.ResponseWriter, r *http.Request) {
 		}
 		// Export with the copying application's permissions. A URI written by
 		// a guest application cannot grant access to root-only files.
-		cmd, _, err := s.clipboardCommand(ctx, "export", selection)
+		call, done, err := s.admitDesktopTransfer(ctx, selection.DesktopID)
+		if err != nil {
+			http.Error(w, errDesktopIsolation.Error(), 409)
+			return
+		}
+		defer done()
+		cmd, _, err := s.clipboardCommand(call, "export", selection)
 		if err != nil {
 			http.Error(w, "读取剪贴板文件失败", 502)
 			return
@@ -546,7 +560,13 @@ func (s *Server) clipboardArchive(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	session, desktopID := s.clipboardGuestSession, s.clipboardDesktop
 	s.mu.Unlock()
-	cmd, source, err := s.clipboardCommand(ctx, "import", clipboardFileSelection{Session: session, DesktopID: desktopID})
+	call, done, err := s.admitDesktopTransfer(ctx, desktopID)
+	if err != nil {
+		http.Error(w, errDesktopIsolation.Error(), 409)
+		return
+	}
+	defer done()
+	cmd, source, err := s.clipboardCommand(call, "import", clipboardFileSelection{Session: session, DesktopID: desktopID})
 	if err != nil {
 		http.Error(w, "传递剪贴板文件失败", 502)
 		return

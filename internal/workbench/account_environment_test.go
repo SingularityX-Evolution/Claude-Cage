@@ -147,6 +147,7 @@ func TestSSOAccountEnvironmentGateway(t *testing.T) {
 					t.Fatal(err)
 				}
 				mapping.Employees[0].Role = "admin"
+				h.env["CAGE_SSO_ADMIN_SUBJECT"] = "subject-alice"
 				if err := writePrivate(h.identity, mapping); err != nil {
 					t.Fatal(err)
 				}
@@ -190,7 +191,7 @@ func TestSSOAccountEnvironmentGateway(t *testing.T) {
 				}
 			}
 			fields := `"environment":{"language":"fr-CA"}`
-			if role == "employee" {
+			if role != "local" {
 				if get(ssoTestAccountB).Code != 403 || mutate(a.ID, fields).Code != 403 || mutate(ssoTestAccountB, fields).Code != 403 {
 					t.Fatal("failed employee scope")
 				}
@@ -252,7 +253,7 @@ func TestAccountEnvironmentBrowserProcesses(t *testing.T) {
 				t.Fatal(err)
 			}
 			profile := filepath.Join(home, ".local/share/workbench/default-desktop-browsers", a.ID)
-			for _, arg := range []string{a.Environment.Timezone, accountLoopback, "--lang=" + a.Environment.Language, "--user-data-dir=" + profile, "--proxy-bypass-list=127.0.0.1;localhost;[::1]"} {
+			for _, arg := range []string{a.Environment.Timezone, accountLoopback, "--lang=" + a.Environment.Language, "--user-data-dir=" + profile} {
 				if !strings.Contains("\n"+string(out), "\n"+arg+"\n") {
 					t.Fatalf("missing browser argument or environment value %q", arg)
 				}

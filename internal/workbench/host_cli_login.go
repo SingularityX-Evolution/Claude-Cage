@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -164,7 +165,9 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 	}
 	reading, err := s.probeCodeLogin(ctx, guest, account)
 	if err != nil {
-		return err
+		// A completed but unauthorized first login may already have dropped the
+		// pending route. Preserve its cause and never pin an unverified account.
+		return fmt.Errorf("Claude Code 登录校验失败：%w", err)
 	}
 	if reading.subject() == "" {
 		return errors.New("Claude Code 尚未确认登录")

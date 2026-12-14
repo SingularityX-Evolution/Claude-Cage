@@ -159,3 +159,9 @@ func (p Policy) Evaluate(ip string, location *Location) (State, string) {
 	}
 	return Passed, "检测出口位于允许的城市及其所属州、省"
 }
+
+// ManagedMalaysia requires a preconfigured country anchor before first use.
+func (p Policy) ManagedMalaysia() bool {
+	p = p.Normalized()
+	return p.Validate() == nil && p.Mode == "dynamic" && p.Scope == "country" && p.CountryCode == "MY"
+}

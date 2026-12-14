@@ -166,13 +166,24 @@ async function syncMappedWindows() {
   }
 }
 let checkingBrowserViewers = false;
+let healingBrowserFullscreen = false;
 setInterval(() => {
-  if (!ready || visibility.visible || checkingBrowserViewers) return;
-  const previous = browserVNCViewers;
-  try { canHideBrowser(); } catch { return; }
-  if (previous === browserVNCViewers) return;
-  checkingBrowserViewers = true;
-  void visibility.sync().catch(() => {}).finally(() => { checkingBrowserViewers = false; });
+  if (!ready) return;
+  if (!visibility.visible) {
+    if (checkingBrowserViewers) return;
+    const previous = browserVNCViewers;
+    try { canHideBrowser(); } catch { return; }
+    if (previous === browserVNCViewers) return;
+    checkingBrowserViewers = true;
+    void visibility.sync().catch(() => {}).finally(() => { checkingBrowserViewers = false; });
+    return;
+  }
+  // Self-heal if any visible window drops out of fullscreen (e.g. refresh
+  // reconnect race, display resize, Esc/F11, or WM state drift). Makes zero
+  // mutations when all windows are already fullscreen.
+  if (openingTargets || healingBrowserFullscreen || !targets.size) return;
+  healingBrowserFullscreen = true;
+  void visibility.healFullscreen().catch(() => {}).finally(() => { healingBrowserFullscreen = false; });
 }, 1000).unref();
 const browserClipboard = new BrowserClipboard(cdp, ({ id, text, context }) => {
   if (id !== activeId || !targets.has(id)) return;
@@ -786,6 +797,7 @@ async function resizeDisplay(width, height, density) {
     // instead of keeping its default size behind a successful reply.
     try {
       await runFile("/usr/bin/xrandr", ["--output", "VNC-0", "--mode", name]);
+      if (ready && visibility.visible) void visibility.healFullscreen().catch(() => {});
       return result;
     } catch {
       displaySize = "";
@@ -820,6 +832,7 @@ async function resizeDisplay(width, height, density) {
       );
       await runFile("/usr/bin/xrandr", ["--rmmode", old[1]]).catch(() => {});
     }
+  if (ready && visibility.visible) void visibility.healFullscreen().catch(() => {});
   return result;
 }
 let mutations = Promise.resolve();

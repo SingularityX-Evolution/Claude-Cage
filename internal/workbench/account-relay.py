@@ -6,6 +6,36 @@ import socket
 import struct
 import ipaddress
 import sys
+import time
+
+# Each relay owns one network namespace and one private registration socket.
+callbacks = {}
+def callback_port(port):
+    return 1024 <= port <= 65535 and port not in (15301, 15302, 15900, 18500, TOOLS_PORT)
+
+
+async def register_callback(reader, writer):
+    try:
+        port = int.from_bytes(await asyncio.wait_for(reader.readexactly(2), 2), "big")
+        if port == 0:
+            writer.write(b"P")
+            await writer.drain()
+            return
+        if not callback_port(port):
+            return
+        # Registration is local IPC only. Require an existing listener in this netns.
+        with open("/proc/net/tcp", encoding="ascii") as tcp:
+            if not any(row[1] in (f"0100007F:{port:04X}", f"00000000:{port:04X}") and row[3] == "0A"
+                       for row in (line.split() for line in tcp)):
+                return
+        callbacks[port] = time.monotonic() + 180
+        writer.write(b"1")
+        await writer.drain()
+    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+        pass
+    finally:
+        writer.close()
+
 
 UPSTREAM = sys.argv[1]
 LOGIN_SOCKET = sys.argv[2]
@@ -74,6 +104,7 @@ async def browser_peer(reader, writer):
     port = int.from_bytes(await reader.readexactly(2), "big")
     if not port or port in (53, 15301):
         raise ValueError("reserved port")
+    literal = host.rstrip(".").lower() in ("localhost", "127.0.0.1")
     if host.rstrip(".").lower() == "localhost":
         host = "127.0.0.1"
     else:
@@ -81,8 +112,13 @@ async def browser_peer(reader, writer):
             host, port, family=socket.AF_INET, type=socket.SOCK_STREAM
         )
         host = addresses[0][4][0]
-    if ipaddress.ip_address(host).is_loopback and (
-        host != "127.0.0.1" or port < 1024 or port == TOOLS_PORT
+    destination = ipaddress.ip_address(host)
+    # Linux also routes the unspecified address locally. Reject non-public
+    # destinations after DNS, except for an explicit one-use callback below.
+    if not destination.is_loopback and (not destination.is_global or destination.is_multicast):
+        raise ValueError("non-public destination")
+    if destination.is_loopback and (
+        not literal or host != "127.0.0.1" or not callback_port(port) or callbacks.pop(port, 0) <= time.monotonic()
     ):
         raise ValueError("invalid callback")
     return await asyncio.open_connection(host, port, family=socket.AF_INET)
@@ -206,11 +242,14 @@ async def main():
     await loop.create_datagram_endpoint(UDP, local_addr=("127.0.0.1", 53))
     servers = [
         await asyncio.start_unix_server(browser_connect, LOGIN_SOCKET),
+        await asyncio.start_unix_server(register_callback, LOGIN_SOCKET + ".callback"),
+        await asyncio.start_server(browser_connect, "127.0.0.1", 15302),
         await asyncio.start_server(dns_tcp, "127.0.0.1", 53),
         await asyncio.start_server(tcp, "127.0.0.1", 15301),
         await asyncio.start_server(host_tools, "127.0.0.1", TOOLS_PORT),
     ]
     os.chmod(LOGIN_SOCKET, 0o660)
+    os.chmod(LOGIN_SOCKET + ".callback", 0o660)
     ended = asyncio.Event()
 
     def controller():

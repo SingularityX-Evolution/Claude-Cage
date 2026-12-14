@@ -6,6 +6,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 const (
@@ -20,6 +22,14 @@ type controllerPortRecord struct {
 // Reuse this profile's previous origin when its port is still available.
 func listenController(profile string) (net.Listener, int, error) {
 	path := filepath.Join(profile, "control-port.json")
+	if raw := strings.TrimSpace(os.Getenv("CAGE_CONTROL_PORT")); raw != "" {
+		if preferred, err := strconv.Atoi(raw); err == nil && preferred >= 1024 && preferred <= 65535 {
+			if listener, err := listenLoopback(preferred); err == nil {
+				_ = writePrivate(path, controllerPortRecord{Port: preferred})
+				return listener, preferred, nil
+			}
+		}
+	}
 	var record controllerPortRecord
 	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &record) == nil && record.Port >= 1024 && record.Port <= 65535 {
 		if listener, err := listenLoopback(record.Port); err == nil {

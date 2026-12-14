@@ -19,6 +19,17 @@ if ! test -e "/run/netns/$ns"; then
   ip netns exec "$ns" iptables -t nat -A OUTPUT ! -d 127.0.0.0/8 -p tcp -j REDIRECT --to-ports 15301
   trap - ERR
 fi
+# The Desktop runs in a separate cgroup. Block direct loopback connects
+# before NAT, including alternate 127/8 addresses. Its only TCP entry point
+# is the namespace-local SOCKS broker. The relay itself runs outside the slice.
+if [[ ! -e /run/systemd/system/cagebrowser.slice ]]; then
+  printf '[Unit]\nDescription=Cage isolated desktops\n[Slice]\n' >/run/systemd/system/cagebrowser.slice
+  systemctl daemon-reload
+fi
+systemctl start cagebrowser.slice
+block=(-m cgroup --path cagebrowser.slice -d 127.0.0.0/8 -p tcp --syn ! --dport 15302 -j DROP)
+ip netns exec "$ns" iptables -t raw -C OUTPUT "${block[@]}" 2>/dev/null ||
+  ip netns exec "$ns" iptables -t raw -I OUTPUT 1 "${block[@]}"
 install -d -m 0755 "/etc/netns/$ns"
 printf 'nameserver 127.0.0.1\noptions attempts:1 timeout:4\n' >"/etc/netns/$ns/resolv.conf"
 # Let the workbench browser reach this namespace without exposing a guest TCP

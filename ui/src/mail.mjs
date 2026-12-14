@@ -1,6 +1,29 @@
 import { translate } from "./message-catalog.mjs";
 
-export const MAIL_POLL_INTERVAL_MS = 5000;
+export const MAIL_POLL_INTERVAL_MS = 3000;
+
+const syncLabels = {
+  connected: "实时同步中",
+  syncing: "正在同步历史邮件",
+  retrying: "正在重新连接",
+  error: "同步异常",
+  unassigned: "未分配接收邮箱",
+  unconfigured: "未配置邮件服务",
+};
+
+export function mailSyncStatusLabel(account) {
+  const status = account?.sync_status || "";
+  if (syncLabels[status]) return translate(syncLabels[status]);
+  return account?.mailbox ? translate("自动收信") : translate("未分配接收邮箱");
+}
+
+export function mailSyncStatusTone(account) {
+  const status = account?.sync_status || "";
+  if (status === "connected") return "received";
+  if (status === "error") return "error";
+  if (status === "syncing" || status === "retrying") return "pending";
+  return "idle";
+}
 
 const taskLabels = {
   pending: "等待验证邮件",
@@ -130,4 +153,78 @@ export function messageLinkTarget(event) {
 
 export function mailNeedsService(state) {
   return Boolean(state && !state.configured);
+}
+
+const CLAUDE_LOGIN_PATTERN = /(secure link|sign in|log in|login|magic[\s-]?link|verif|auth|登录|验证)/i;
+
+// Identifies official Anthropic / Claude sign-in or verification emails so the
+// split inbox can surface them with a badge and quick filter.
+export function isClaudeLoginMessage(item) {
+  if (!item || typeof item !== "object") return false;
+  const fromAddr = String(item.from?.address || "").toLowerCase();
+  const fromName = String(item.from?.name || "").toLowerCase();
+  const subject = String(item.subject || "");
+  const preview = String(item.preview || "");
+  const combined = `${subject} ${preview}`;
+  const fromAnthropic = /(^|[.@])(anthropic\.com|claude\.ai)$/i.test(fromAddr.split("@")[1] || "")
+    || /\b(anthropic|claude)\b/i.test(fromName);
+  if (fromAnthropic && CLAUDE_LOGIN_PATTERN.test(combined)) return true;
+  if (/\bclaude\b/i.test(subject) && CLAUDE_LOGIN_PATTERN.test(subject)) return true;
+  return false;
+}
+
+function decodeHtmlAttr(value) {
+  return String(value || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">");
+}
+
+function isOfficialClaudeHost(hostname) {
+  const host = String(hostname || "").toLowerCase();
+  return host === "claude.ai" || host.endsWith(".claude.ai")
+    || host === "anthropic.com" || host.endsWith(".anthropic.com");
+}
+
+// Extracts sanitized mail links from server-rendered body_html and ranks
+// official Claude / Anthropic sign-in URLs first for the detail action bar.
+export function extractMailPrimaryLoginLink(bodyHtml) {
+  const html = String(bodyHtml || "");
+  if (!html) return null;
+  const anchorPattern = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  const seen = new Set();
+  const candidates = [];
+  let match;
+  while ((match = anchorPattern.exec(html)) !== null) {
+    const attrs = match[1] || "";
+    if (!/\bdata-mail-link\b/i.test(attrs)) continue;
+    const dataUrl = attrs.match(/\bdata-mail-url\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const href = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const rawUrl = decodeHtmlAttr((dataUrl && (dataUrl[1] || dataUrl[2])) || (href && (href[1] || href[2])) || "").trim();
+    if (!isPlainWebLink(rawUrl) || seen.has(rawUrl)) continue;
+    seen.add(rawUrl);
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      continue;
+    }
+    const label = String(match[2] || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    const official = isOfficialClaudeHost(parsed.hostname);
+    const isMagic = official && /(magic-link|login|auth|verify|oauth)/i.test(parsed.pathname);
+    const isSignInLabel = /(sign in|log in|verify|登录|验证)/i.test(label);
+    const score = (isMagic ? 100 : 0) + (official ? 40 : 0) + (isSignInLabel ? 20 : 0);
+    candidates.push({
+      url: rawUrl,
+      label,
+      host: parsed.hostname,
+      official,
+      score,
+    });
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0].official || candidates[0].score >= 20 ? candidates[0] : null;
 }

@@ -3725,6 +3725,19 @@ html[dir="rtl"] .browser-header-cell { direction: rtl; }
 .browser-more-trigger[aria-expanded="true"] { background: var(--selected); color: var(--strong); }
 .browser-private-badge { display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 2px 7px; border-radius: 999px; background: var(--selected); color: var(--strong); font-size: 0.78rem; font-weight: 550; }
 .browser-private-note { margin: 0; padding: 3px 12px 6px; color: var(--muted); font-size: 0.8rem; }
+.browser-assigned-email-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 0 10px 8px; padding: 7px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line)); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--ink); font-size: 0.82rem; }
+.browser-assigned-email-info { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.browser-assigned-email-label { font-weight: 600; color: var(--ink); white-space: nowrap; }
+.browser-assigned-email-value { font-family: var(--mono); font-size: 0.82rem; font-weight: 600; padding: 2px 7px; border-radius: 6px; background: var(--paper); border: 1px solid var(--line); color: var(--ink); user-select: all; word-break: break-all; }
+.browser-assigned-email-hint { font-size: 0.75rem; font-weight: 500; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); white-space: nowrap; }
+.browser-assigned-email-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.browser-assigned-email-btn { display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-size: 0.78rem; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.browser-assigned-email-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.browser-assigned-email-btn.is-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.browser-assigned-email-btn.is-primary:hover:not(:disabled) { filter: brightness(1.06); color: #fff; }
+.browser-assigned-email-btn.is-done { border-color: var(--ok, #1a7f37); color: var(--ok, #1a7f37); }
+.browser-assigned-email-btn.is-primary.is-done { background: var(--ok, #1a7f37); border-color: var(--ok, #1a7f37); color: #fff; }
+.browser-assigned-email-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .browser-cookies { margin: 0 12px 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); font-size: 0.86rem; }
 .cookie-heading, .cookie-toolbar, .cookie-pagination, .cookie-record-heading, .cookie-confirm, .cookie-selection { display: flex; align-items: center; gap: 8px; }
 .cookie-heading { margin-bottom: 8px; }

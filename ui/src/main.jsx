@@ -27,7 +27,8 @@ import {
   TerminalSquare,
   X,
 } from "lucide-react";
-import { api, normalizeURL, native, nativeAvailable } from "./api";
+import { api, normalizeURL, native, nativeAvailable, writeClipboard } from "./api";
+import { copyAssignedEmail, pasteAssignedEmail, resolveBrowserAssignedEmail } from "./assigned-email.mjs";
 import { clientKeyboard, clientStorageKey, getClientContext, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
 import { shareClipboard } from "./shared-clipboard.mjs";
 import { RemoteView, TerminalView, Modal } from "./views";
@@ -800,7 +801,13 @@ function App() {
       return;
     }
     showBrowserResult({
-      id: result.id, kind: "web", login: true, incognito: result.incognito !== false, title: "账号授权",
+      id: result.id,
+      kind: "web",
+      login: true,
+      incognito: result.incognito !== false,
+      title: "账号授权",
+      ...(result.accountId && { accountId: result.accountId }),
+      ...(result.assignedEmail && { assignedEmail: result.assignedEmail }),
     });
   };
   const openSettingsPageResult = result => result.id ? showBrowserResult(result) : openBrowserPage(result.url, false);
@@ -1932,6 +1939,35 @@ function App() {
     catch (error) { notify(error.message); }
     finally { setRecoveringEditor(false); }
   };
+  const copyBrowserAssignedEmail = async (email) => {
+    const result = await copyAssignedEmail({
+      email,
+      writeHost: writeClipboard,
+      syncHostClipboard: window.cageSharedClipboardActive ? () => window.cageSyncClipboard() : undefined,
+      syncGuestClipboard: (text) => remote.current?.syncClipboard(text),
+      focusRemote: () => remote.current?.focus(),
+    });
+    if (result.hostCopied || result.guestSynced) {
+      notify(tr("已复制分配邮箱，可直接按 Cmd+V 粘贴"));
+      return true;
+    }
+    notify(tr("复制未完成，请重试"));
+    return false;
+  };
+  const pasteBrowserAssignedEmail = async (email) => {
+    const ok = await pasteAssignedEmail({
+      email,
+      writeHost: writeClipboard,
+      syncHostClipboard: window.cageSharedClipboardActive ? () => window.cageSyncClipboard() : undefined,
+      pasteNative: (text) => remote.current?.pasteNativeText(text),
+    });
+    if (ok) {
+      notify(tr("已将分配邮箱粘贴到当前输入框"));
+      return true;
+    }
+    notify(tr("粘贴未完成，请先点击页面中的邮箱输入框后重试"));
+    return false;
+  };
   const paneTabs = tab => !dualBrowser ? browserTabs : browserTabs.filter(item =>
     item.id === tab.id || (tab.id === leftId && item.id !== rightId));
   const browserHeader = tab => <BrowserHeader vault={passwordVault} onManageVault={() => openSettings("vault")} tab={tab} tabs={paneTabs(tab)} metadata={metadata}
@@ -1949,6 +1985,9 @@ function App() {
     onReload={() => tab.kind === "browser-settings" ? setBrowserSettingsRevision(value => value + 1) : action("/browser/reload", { id: tab.id })}
     onCloseBrowser={!dualBrowser || tab.id === rightId ? closeBrowser : undefined}
     downloads={downloads} onStatus={notify}
+    assignedEmail={resolveBrowserAssignedEmail(tab, claudeProfiles.accounts || [])}
+    onCopyAssignedEmail={copyBrowserAssignedEmail}
+    onPasteAssignedEmail={pasteBrowserAssignedEmail}
     onEditor={() => openEditor(tab.workspace || workspace)} recoveringEditor={recoveringEditor}
     onRecover={() => recoverEditor(tab)} />;
   const dialogs = (

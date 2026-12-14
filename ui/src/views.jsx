@@ -66,14 +66,31 @@ export const RemoteView = forwardRef(function RemoteView(
   useEffect(() => { input.current?.cancelCopy(); }, [copyScope]);
   useImperativeHandle(ref, () => ({
     focus: () => screenVisible && rfb.current?.focus(),
-    edit: (action) =>
-      screenVisible && input.current?.focused()
-        ? input.current?.edit(action)
-        : false,
+    edit: (action) => {
+      if (!screenVisible || !input.current) return false;
+      if (input.current.focused()) return input.current.edit(action);
+      const activeEl = document.activeElement;
+      const inEditable = Boolean(activeEl?.closest?.("input, textarea, select, [contenteditable='true']"));
+      if (action === "paste" && !inEditable) {
+        rfb.current?.focus();
+        return input.current.edit("paste");
+      }
+      return false;
+    },
     copy: () => screenVisible && input.current?.copy(),
     receiveCopy: (value) => screenVisible && input.current?.receiveCopy(value),
     paste: () => screenVisible && input.current?.readAndPaste(),
     pasteText: (text) => screenVisible && input.current?.paste(text),
+    pasteNativeText: (text) => screenVisible && input.current ? input.current.pasteNative(text) : Promise.resolve(false),
+    syncClipboard: (text) => {
+      if (!screenVisible || !rfb.current) return false;
+      try {
+        rfb.current.clipboardPasteFrom(String(text ?? ""));
+        return true;
+      } catch {
+        return false;
+      }
+    },
     transfer: () =>
       screenVisible && onFallback(input.current?.text() || "", "可在此使用本机复制、粘贴。"),
   }));
@@ -154,6 +171,11 @@ export const RemoteView = forwardRef(function RemoteView(
               if (desktop || current.current.systemClipboard) return client.cagePasteText(text);
               const prepared = preparePaste();
               return client.cageRunInput(() => prepared.send({ text })).finally(() => prepared.dispose());
+            },
+            pasteNativeText: async text => {
+              // cagePasteText owns both the transfer and its fenced keystrokes.
+              // A failed transfer must never fall back to pasting stale text.
+              return (await client.cagePasteText(text)) !== false;
             },
             runKeyAction: action => client.cageRunInput(action),
           }, container, {

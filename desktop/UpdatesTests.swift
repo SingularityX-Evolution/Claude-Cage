@@ -36,6 +36,23 @@ enum UpdatesTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("cage-updates-test-" + UUID().uuidString)
         try CageUpdateFiles.privateDirectory(root)
         defer { try? FileManager.default.removeItem(at: root) }
+        let login = URL(string: "https://sso.singularity-x.ai/login")!
+        let app = URL(string: "feishu://authorize")!
+        let interrupted = NSError(domain: "WebKitErrorDomain", code: 102, userInfo: [NSURLErrorFailingURLErrorKey: app])
+        try expect(CageProfile.matchesHandoff(interrupted, handedOff: (app, 1), now: 2), "confirmed handoff")
+        try expect(!CageProfile.matchesHandoff(interrupted, handedOff: nil, now: 2), "unrecorded 102")
+        try expect(!CageProfile.matchesHandoff(interrupted, handedOff: (login, 1), now: 2), "different URL")
+        try expect(!CageProfile.matchesHandoff(interrupted, handedOff: (app, 1), now: 5), "expired handoff")
+        try expect(!CageProfile.matchesHandoff(NSError(domain: "WebKitErrorDomain", code: 102), handedOff: (app, 1), now: 2), "missing URL")
+        try expect(CageProfile.permitsHandoff(app, from: login, current: login, main: true, clicked: true), "trusted handoff")
+        try expect(!CageProfile.permitsHandoff(app, from: login, current: login, main: false, clicked: true), "subframe")
+        try expect(!CageProfile.permitsHandoff(app, from: login, current: login, main: true, clicked: false), "automatic handoff")
+        try expect(!CageProfile.permitsHandoff(app, from: URL(string: "https://invalid.example"), current: login, main: true, clicked: true), "untrusted initiator")
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("linked").path, withDestinationPath: "/tmp")
+        for name in ["linked", "..", ".a..b", "/tmp", "a/b", "a\nb"] {
+            try expect(CageProfile.profileURL(name, home: root) == nil, "unsafe profile")
+        }
+        try expect(CageProfile.profileURL(".cage-mail-pilot", home: root) != nil, "pilot profile")
         let ownExecutable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
         func fixtureBundle(_ name: String) throws -> URL {
             let bundle = root.appendingPathComponent(name + ".app").resolvingSymlinksInPath()

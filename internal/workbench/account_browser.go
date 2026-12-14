@@ -51,7 +51,7 @@ func (s *Server) newAccountBrowser(w http.ResponseWriter, r *http.Request) {
 			err = s.saveClaudeAccounts(list)
 		}
 		if err == nil {
-			jsonReply(w, list.desktopEntry(id))
+			jsonReply(w, s.desktopForContext(r.Context(), list.desktopEntry(id)))
 			return
 		}
 	}
@@ -79,35 +79,38 @@ func (s *Server) configureAccountBrowser(ctx context.Context, list *claudeAccoun
 		}
 		list.Accounts = append(list.Accounts, a)
 	}
-	a := list.find(accountID)
-	if a == nil || a.Source != "managed" || a.DesktopInstanceID == "default" || a.DesktopDedicatedNetwork {
-		return "", errors.New("请使用独立账号和账号出口创建浏览器")
-	}
-	if a.BrowserProfile {
-		return a.DesktopInstanceID, nil
-	}
-	if s.claudeLoginActive(a.ID) {
+	if a := list.find(accountID); a != nil && !a.BrowserProfile && a.BoundMailbox == "" && s.claudeLoginActive(a.ID) {
 		return "", errors.New("请先结束该账号的登录，再启用账号浏览器")
 	}
-	entry, err := list.createDesktop(a.ID)
+	return list.ensureBrowserProfile(accountID)
+}
+
+// The caller owns the operation lock. Re-read after admission to avoid
+// writing a stale account over a concurrent binding or desktop update.
+func (s *Server) employeeBrowserAccount(employee ssoSession, id string) (claudeAccount, error) {
+	s.claudeAccounts.mu.Lock()
+	defer s.claudeAccounts.mu.Unlock()
+	list, err := s.loadClaudeAccounts()
 	if err != nil {
-		return "", err
+		return claudeAccount{}, err
 	}
-	if s.vmRunning() {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		state, err := s.guest(ctx, "systemctl show --property=ActiveState --value desktop-"+entry.ID+".service")
-		if err != nil {
-			return "", errors.New("无法确认账号窗口状态，暂未启用账号浏览器")
+	a := list.find(id)
+	if a == nil || !employee.authorized(id) || a.ProxyNodeID == "" || !sameMailbox(a.BoundMailbox, employee.mailbox(id)) ||
+		(a.Email != "" && !sameMailbox(a.Email, a.BoundMailbox)) || a.Status == "changed" || a.Status == "duplicate" {
+		return claudeAccount{}, errAccountBrowserIdentity
+	}
+	if err := s.validateEmployeeEnvironment(a); err != nil {
+		return claudeAccount{}, err
+	}
+	if !a.BrowserProfile {
+		if _, err := list.ensureBrowserProfile(id); err != nil {
+			return claudeAccount{}, err
 		}
-		switch strings.TrimSpace(string(state)) {
-		case "inactive", "failed":
-		default:
-			return "", errors.New("请先关闭该账号的 Desktop，再启用账号浏览器")
+		if err := s.saveClaudeAccounts(list); err != nil {
+			return claudeAccount{}, err
 		}
 	}
-	a.BrowserProfile = true
-	return entry.ID, nil
+	return *a, nil
 }
 
 // Check the node before opening an account window, using the egress gate's
@@ -128,13 +131,7 @@ func (s *Server) checkAccountBrowserNode(parent context.Context, node string) er
 // Start the registered profile and send the address under the same operation
 // lock used to change its route or delete it.
 func (s *Server) openAccountBrowserPage(ctx context.Context, a claudeAccount, address string) error {
-	if !a.BrowserProfile {
-		return errors.New("此账号没有独立浏览器配置")
-	}
-	if err := s.changeAccountDesktop(ctx, a.DesktopInstanceID, a, "browser"); err != nil {
-		return err
-	}
-	return s.sendAccountBrowser(ctx, a, address)
+	return s.directDesktopAction(ctx, a.DesktopInstanceID, a, "browser", &address)
 }
 
 // Send the URL on stdin so SSH command arguments and sudo logs do not carry
@@ -145,7 +142,7 @@ func (s *Server) sendAccountBrowser(parent context.Context, a claudeAccount, add
 	}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	command := "exec " + accountBrowserOpener + " --account-id " + a.DesktopInstanceID + " --stdin"
+	command := desktopGuard(ctx) + "exec " + accountBrowserOpener + " --account-id " + a.DesktopInstanceID + " --stdin"
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
 	cmd.Stdin = strings.NewReader(address)
 	if err := cmd.Run(); err != nil {
