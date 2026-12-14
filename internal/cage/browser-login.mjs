@@ -20,12 +20,13 @@ export function isClaudeSignIn(address, explicitLogin = false) {
 }
 
 // Chrome accepts TCP proxy URLs. The only upstream of this loopback listener
-// is the selected account's Unix socket; the relay resolves every name there.
-async function accountProxy(route) {
+// is the selected account's Unix socket; the relay resolves every name there,
+// including localhost OAuth callbacks inside the account's isolated netns.
+export async function accountProxy(route, socketPath = `/run/account-routes/${route}/browser.sock`) {
   if (!/^[a-f0-9]{24}$/.test(route)) throw new Error("账号出口无效");
   const sockets = new Set();
   const server = net.createServer(client => {
-    const remote = net.connect({ path: `/run/account-routes/${route}/browser.sock` });
+    const remote = net.connect({ path: socketPath });
     for (const [socket, peer] of [[client, remote], [remote, client]]) {
       sockets.add(socket);
       socket.on("error", () => socket.destroy());
@@ -38,7 +39,7 @@ async function accountProxy(route) {
     server.listen(0, "127.0.0.1", resolve);
   });
   return {
-    options: { proxyServer: "socks5://127.0.0.1:" + server.address().port, proxyBypassList: "127.0.0.1;localhost;[::1]" },
+    options: { proxyServer: "socks5://127.0.0.1:" + server.address().port, proxyBypassList: "<-loopback>" },
     close() { server.close(); for (const socket of sockets) socket.destroy(); },
   };
 }
