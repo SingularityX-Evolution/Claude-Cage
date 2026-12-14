@@ -143,6 +143,11 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		}
 		var owner claudeAccount
 		if selected != nil {
+			if browser && !selected.BrowserProfile && selected.ProxyNodeID != "" {
+				if _, err = current.ensureBrowserProfile(selected.ID); err == nil {
+					err = s.saveClaudeAccounts(current)
+				}
+			}
 			owner = *selected
 		} else if current.PendingDesktop == id {
 			owner = claudeAccount{ID: id, Source: "managed", Environment: current.PendingDesktopEnvironment, ProxyNodeID: current.PendingDesktopProxyNode}
@@ -231,7 +236,7 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 			scope = "dedicated"
 		}
 		if account.ProxyNodeID != "" {
-			if err = s.prepareAccountRoute(parent, account); err != nil {
+			if err = s.prepareRoute(parent, account, true); err != nil {
 				return err
 			}
 			if account.BrowserProfile && (account.Environment == nil || !account.Environment.RequireProxy) {

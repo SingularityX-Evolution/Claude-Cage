@@ -349,6 +349,11 @@ func (c *mailWatchClient) MailboxOriginal(ctx context.Context, recipient, messag
 	return orig, nil
 }
 
+func mailAuthorizationFailure(err error) bool {
+	return errors.Is(err, errMailWatchUnauthorized) || errors.Is(err, errMailOriginalForbidden) ||
+		mailWatchStatus(err) == http.StatusUnauthorized || mailWatchStatus(err) == http.StatusForbidden
+}
+
 func (c *mailWatchClient) fetchOriginal(ctx context.Context, path string) (mailOriginal, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {

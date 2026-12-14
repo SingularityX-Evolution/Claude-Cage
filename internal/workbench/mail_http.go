@@ -780,15 +780,21 @@ func (s *Server) mailOpenLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := mailOpenResult{Opened: true}
-	switch _, scoped := scopedEmployee(r.Context()); {
+	switch employee, scoped := scopedEmployee(r.Context()); {
 	case s.mailLinkOpen != nil:
 		err = s.mailLinkOpen(r.Context(), account, link)
 	case scoped:
-		if !account.BrowserProfile {
-			http.Error(w, "该账号尚未配置独立浏览器，无法打开邮件链接", http.StatusConflict)
+		if !s.op.TryLock() {
+			requestError(w, errTerminalBusy)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer s.op.Unlock()
+		account, err = s.employeeBrowserAccount(employee, accountID)
+		if err != nil {
+			http.Error(w, "无法准备账号独立浏览器："+err.Error(), http.StatusConflict)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
 		defer cancel()
 		err = s.openAccountBrowserPage(ctx, account, link)
 		result.DesktopInstanceID = account.DesktopInstanceID

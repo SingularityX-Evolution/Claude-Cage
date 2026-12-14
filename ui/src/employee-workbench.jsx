@@ -23,8 +23,12 @@ export default function EmployeeWorkbench() {
     return () => controller.abort();
   }, []);
   const copyMailbox = async (id, email) => {
+    setError("");
+    setCopiedId("");
     const ok = await copyTextWithFallback(email, { writeClipboardFn: writeClipboard });
-    if (ok) {
+    if (!ok) {
+      setError(tr("复制未完成，请重试"));
+    } else {
       setCopiedId(id);
       setTimeout(() => setCopiedId((prev) => (prev === id ? "" : prev)), 2000);
     }

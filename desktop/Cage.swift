@@ -789,7 +789,10 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             fileCommand(["upload-files", "--json", "--connection", body["connection_id"] as? String ?? "local", target, id] + files.paths, reply: replyHandler)
         case "clipboardWrite":
             guard let text = body["text"] as? String else { replyHandler(nil,"缺少文本"); return }
-            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType:.string); replyHandler(true,nil)
+            let board = NSPasteboard.general
+            board.clearContents()
+            guard board.setString(text, forType:.string) else { replyHandler(nil,"剪贴板写入失败"); return }
+            replyHandler(true,nil)
         case "saveBrowserDownload":
             guard !nativeFilePanelOpen, let id = body["id"] as? String, UUID(uuidString:id) != nil else { replyHandler(nil,"请先完成当前文件窗口"); return }
             let panel = NSSavePanel(); panel.canCreateDirectories = true

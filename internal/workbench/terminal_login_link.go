@@ -75,9 +75,16 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 	if terminal.unregisteredAccount != nil {
 		a = *terminal.unregisteredAccount
 	}
-	if e, scoped := scopedEmployee(r.Context()); scoped && (!e.authorized(a.ID) || !a.BrowserProfile) {
-		employeeDenied(w)
-		return
+	if e, scoped := scopedEmployee(r.Context()); scoped {
+		if !e.authorized(a.ID) || terminal.unregisteredAccount != nil {
+			employeeDenied(w)
+			return
+		}
+		a, err = s.employeeBrowserAccount(e, a.ID)
+		if err != nil {
+			requestError(w, err)
+			return
+		}
 	}
 	if a.Source == "managed" && a.ProxyNodeID == "" {
 		employeeDenied(w)

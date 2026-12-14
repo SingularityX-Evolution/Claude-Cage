@@ -41,8 +41,22 @@ type bindingEpoch struct {
 	context.Context
 	cancel            context.CancelFunc
 	mailbox, revision string
+	subject           string
+	sessions          *ssoStore
+	refresh           func(context.Context) bool
 	mu                sync.RWMutex
 	grant             string
+}
+
+// Caller holds the session lock. The mail stream is shared by live sessions
+// for the same verified subject, and must stop at the last logout.
+func (e *bindingEpoch) liveSessionLocked() bool {
+	for _, session := range e.sessions.sessions {
+		if session.EmailVerified && sameMailbox(session.Email, e.subject) && session.lifetime.Err() == nil && e.sessions.clock().Before(session.Expires) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *bindingEpoch) revoke() {
@@ -72,16 +86,9 @@ func (s *Server) watchBinding(slot *bindingSlot, epoch *bindingEpoch, email stri
 				slot.Unlock()
 				return
 			}
-			service := s.ssoService()
-			service.sessions.mu.Lock()
-			alive := false
-			for _, session := range service.sessions.sessions {
-				if session.Email == email && session.lifetime.Err() == nil {
-					alive = true
-					break
-				}
-			}
-			service.sessions.mu.Unlock()
+			epoch.sessions.mu.Lock()
+			alive := epoch.liveSessionLocked()
+			epoch.sessions.mu.Unlock()
 			if !alive {
 				slot.revoke()
 				slot.Unlock()
@@ -140,8 +147,19 @@ func (s *Server) resolveLocked(ctx context.Context, slot *bindingSlot, email str
 	}
 	if slot.current == nil {
 		life, stop := context.WithCancel(s.lifetimeContext())
-		slot.current = &bindingEpoch{Context: life, cancel: stop, mailbox: view.ClaudeEmail, revision: res.Epoch}
-		go s.watchBinding(slot, slot.current, email)
+		epoch := &bindingEpoch{Context: life, cancel: stop, mailbox: view.ClaudeEmail, revision: res.Epoch,
+			subject: email, sessions: s.ssoService().sessions}
+		epoch.refresh = func(ctx context.Context) bool {
+			slot.Lock()
+			defer slot.Unlock()
+			if slot.current != epoch || epoch.Err() != nil || ctx.Err() != nil {
+				return false
+			}
+			refreshed := s.resolveLocked(ctx, slot, email, true)
+			return refreshed.Activated && slot.current == epoch && epoch.Err() == nil
+		}
+		slot.current = epoch
+		go s.watchBinding(slot, epoch, email)
 	}
 	slot.current.mu.Lock()
 	slot.current.grant = res.Grant
@@ -222,6 +240,12 @@ func (s *Server) ensureBoundManagedAccount(epoch *bindingEpoch, ssoEmail, claude
 		return "", err
 	}
 	a.BoundMailbox = email
+	if !a.BrowserProfile {
+		if _, err := list.ensureBrowserProfile(a.ID); err != nil {
+			return "", err
+		}
+		changed = true
+	}
 	if changed {
 		if err := s.saveClaudeAccounts(list); err != nil {
 			return "", err

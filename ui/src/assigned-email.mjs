@@ -31,16 +31,14 @@ export async function copyTextWithFallback(
   if (!value) return false;
   if (typeof writeClipboardFn === "function") {
     try {
-      await writeClipboardFn(value);
-      return true;
+      return (await writeClipboardFn(value)) !== false;
     } catch {
       // Fall through to browser clipboard / execCommand fallback.
     }
   }
   if (nav?.clipboard && typeof nav.clipboard.writeText === "function") {
     try {
-      await nav.clipboard.writeText(value);
-      return true;
+      return (await nav.clipboard.writeText(value)) !== false;
     } catch {
       // Fall through to execCommand fallback.
     }
@@ -75,6 +73,7 @@ export async function copyAssignedEmail({
   const value = String(email || "").trim();
   if (!value) return { hostCopied: false, guestSynced: false };
   const hostCopied = await copyTextWithFallback(value, { writeClipboardFn: writeHost });
+  if (!hostCopied) return { hostCopied, guestSynced: false };
   let guestSynced = false;
   if (typeof syncGuestClipboard === "function") {
     try {
@@ -83,10 +82,9 @@ export async function copyAssignedEmail({
       guestSynced = false;
     }
   }
-  if (hostCopied && typeof syncHostClipboard === "function") {
+  if (typeof syncHostClipboard === "function") {
     try {
-      await syncHostClipboard();
-      guestSynced = true;
+      if (await syncHostClipboard() !== false) guestSynced = true;
     } catch {
       // Shared clipboard WebSocket may be disconnected; noVNC clipboardPasteFrom already ran.
     }

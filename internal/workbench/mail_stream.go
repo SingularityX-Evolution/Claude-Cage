@@ -162,6 +162,85 @@ func (s *mailAccountStream) hasLocalOriginal(sha256Hex string) bool {
 	return err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && info.Size() > 0
 }
 
+// Always sample the current grant immediately before the request. Never
+// hold an epoch or stream lock across network I/O or while taking the slot.
+func (s *mailAccountStream) requestContext(ctx context.Context) (context.Context, error) {
+	if s.life != nil && s.life.Err() != nil || ctx.Err() != nil {
+		return nil, context.Canceled
+	}
+	if e := s.epoch; e != nil {
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		if e.Err() != nil || e.grant == "" || !sameMailbox(e.mailbox, s.recipient) ||
+			(e.subject != "" && !sameMailbox(e.subject, mailWatchSSOEmail(ctx))) {
+			return nil, context.Canceled
+		}
+		ctx = context.WithValue(ctx, mailGrantKey{}, e.grant)
+	}
+	return ctx, nil
+}
+
+func (s *mailAccountStream) fetchOriginal(ctx context.Context, id string) (mailOriginal, error) {
+	for attempt := 0; ; attempt++ {
+		call, err := s.requestContext(ctx)
+		if err != nil {
+			return mailOriginal{}, err
+		}
+		call, cancel := context.WithTimeout(call, mailSyncRequestTimeout)
+		orig, err := s.service.MailboxOriginal(call, s.recipient, id)
+		if err == nil {
+			err = call.Err()
+		}
+		cancel()
+		if attempt != 0 || !mailAuthorizationFailure(err) || s.epoch == nil || s.epoch.refresh == nil || !s.epoch.refresh(ctx) {
+			return orig, err
+		}
+	}
+}
+
+// Publish one event (or an empty page) under the revocation barrier.
+// Lock order is epoch -> sessions -> stream. No controller or slot calls here.
+func (s *mailAccountStream) publish(ctx context.Context, seq int64, orig *mailOriginal, last bool, notice string) error {
+	nowMS := s.now().UnixMilli()
+	if e := s.epoch; e != nil {
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		if e.Err() != nil || e.grant == "" {
+			return context.Canceled
+		}
+		if e.sessions != nil {
+			e.sessions.mu.Lock()
+			defer e.sessions.mu.Unlock()
+			if !e.liveSessionLocked() {
+				return context.Canceled
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil || s.life != nil && s.life.Err() != nil {
+		return context.Canceled
+	}
+	if orig != nil {
+		if _, err := s.messages.writeOriginal(s.accountID, orig.SHA256, orig.Data); err != nil {
+			return err
+		}
+		if ctx.Err() != nil || s.life != nil && s.life.Err() != nil {
+			return context.Canceled
+		}
+	}
+	prevSeq, prevTime := s.lastSeq, s.lastSyncAt
+	s.lastSeq, s.lastSyncAt = seq, nowMS
+	if err := s.saveCursorLocked(); err != nil {
+		s.lastSeq, s.lastSyncAt = prevSeq, prevTime
+		return err
+	}
+	if last {
+		s.status, s.lastErr = "connected", notice
+	}
+	return nil
+}
+
 // syncOnce fetches at most one batch of events (with optional long-poll wait),
 // downloads and verifies every missing .eml original into 0600 storage, and
 // persists the cursor atomically after each event.
@@ -190,14 +269,10 @@ func (s *mailAccountStream) syncOnce(ctx context.Context, wait time.Duration) (h
 	ssoEmail := s.ssoEmail
 	s.mu.Unlock()
 
-	callCtx := withMailWatchSSOEmail(ctx, ssoEmail)
-	if s.life != nil && s.life.Err() != nil {
-		return false, context.Canceled
-	}
-	if s.epoch != nil {
-		s.epoch.mu.RLock()
-		callCtx = context.WithValue(callCtx, mailGrantKey{}, s.epoch.grant)
-		s.epoch.mu.RUnlock()
+	ctx = withMailWatchSSOEmail(ctx, ssoEmail)
+	callCtx, err := s.requestContext(ctx)
+	if err != nil {
+		return false, err
 	}
 	page, err := s.service.MailboxEvents(callCtx, s.recipient, afterSeq, mailStreamBatchLimit, wait)
 	if err != nil {
@@ -213,75 +288,40 @@ func (s *mailAccountStream) syncOnce(ctx context.Context, wait time.Duration) (h
 		return false, err
 	}
 
-	var eventNotice string
-	for _, ev := range page.Events {
-		if ctx.Err() != nil {
-			return false, ctx.Err()
+	if len(page.Events) == 0 {
+		if err := s.publish(ctx, afterSeq, nil, true, ""); err != nil {
+			return false, err
 		}
+	}
+	var eventNotice string
+	for i, ev := range page.Events {
+		var pending *mailOriginal
 		if !s.hasLocalOriginal(ev.SHA256) {
-			origCtx, cancel := context.WithTimeout(callCtx, mailSyncRequestTimeout)
-			orig, fetchErr := s.service.MailboxOriginal(origCtx, s.recipient, ev.SHA256)
-			cancel()
+			orig, fetchErr := s.fetchOriginal(ctx, ev.SHA256)
 			if fetchErr == nil {
 				fetchErr = validateManagedOriginal(s.recipient, ev.Folder, orig)
-			}
-			if fetchErr == nil {
-				if s.epoch != nil {
-					s.epoch.mu.RLock()
-				}
-				if ctx.Err() != nil || s.life != nil && s.life.Err() != nil {
-					fetchErr = context.Canceled
-				} else if ev.SHA256 != orig.SHA256 || !sameMailbox(ev.Recipient, s.recipient) {
+				if ev.SHA256 != orig.SHA256 || !sameMailbox(ev.Recipient, s.recipient) {
 					fetchErr = errMailOriginalInvalid
-				} else {
-					_, fetchErr = s.messages.writeOriginal(s.accountID, orig.SHA256, orig.Data)
-				}
-				if s.epoch != nil {
-					s.epoch.mu.RUnlock()
 				}
 			}
 			if fetchErr != nil {
 				notice, permanent := classifyStreamSyncError(fetchErr)
 				if !permanent && mailWatchStatus(fetchErr) != 404 {
-					// Transient fault: do NOT advance cursor past this event; retry later.
 					s.mu.Lock()
-					s.status = "retrying"
-					s.lastErr = notice
+					s.status, s.lastErr = "retrying", notice
 					s.mu.Unlock()
 					return false, fetchErr
 				}
-				// Missing/invalid/oversized single message: record notice and skip past
-				// so one malformed message never blocks subsequent login emails.
+				// Only malformed, oversized or missing originals can be skipped.
 				eventNotice = notice
+			} else {
+				pending = &orig
 			}
 		}
-		if ctx.Err() != nil || s.life != nil && s.life.Err() != nil {
-			return false, context.Canceled
-		}
-		nowMS := s.now().UnixMilli()
-		s.mu.Lock()
-		s.lastSeq = ev.Seq
-		s.lastSyncAt = nowMS
-		saveErr := s.saveCursorLocked()
-		s.mu.Unlock()
-		if saveErr != nil {
-			return false, saveErr
+		if err := s.publish(ctx, ev.Seq, pending, i == len(page.Events)-1, eventNotice); err != nil {
+			return false, err
 		}
 	}
-
-	if ctx.Err() != nil || s.life != nil && s.life.Err() != nil {
-		return false, context.Canceled
-	}
-	nowMS := s.now().UnixMilli()
-	s.mu.Lock()
-	s.lastSyncAt = nowMS
-	s.status = "connected"
-	s.lastErr = eventNotice
-	if len(page.Events) == 0 {
-		// Persist initial cursor/sync timestamp once synced cleanly.
-		_ = s.saveCursorLocked()
-	}
-	s.mu.Unlock()
 	return page.HasMore, nil
 }
 
@@ -402,9 +442,9 @@ func validateManagedOriginal(recipient, folder string, original mailOriginal) er
 func classifyStreamSyncError(err error) (notice string, permanent bool) {
 	switch {
 	case errors.Is(err, errMailWatchUnauthorized):
-		return "邮件服务鉴权失败，请联系管理员检查服务凭据", true
+		return "邮件服务鉴权失败，请联系管理员检查服务凭据", false
 	case errors.Is(err, errMailOriginalForbidden):
-		return "邮件服务拒绝访问该受管邮箱，请检查白名单与权限配置", true
+		return "邮件服务拒绝访问该受管邮箱，请检查白名单与权限配置", false
 	case errors.Is(err, errMailOriginalTooLarge):
 		return "部分邮件原件超过大小上限，已跳过", true
 	case errors.Is(err, errMailOriginalInvalid):

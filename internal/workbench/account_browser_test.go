@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -92,5 +93,110 @@ func TestAccountBrowserBindingPreservesExitAndProfile(t *testing.T) {
 	if got == nil || got.Email != snapshot.Email || got.CodeUnlinked || !got.BrowserProfile ||
 		got.ProxyNodeID != node || got.DesktopInstanceID != id || got.Label != browser.Label {
 		t.Fatal("binding changed the saved Chromium directory, name or exit")
+	}
+}
+
+func TestAccountBrowserLegacyRegistration(t *testing.T) {
+	h := newSSOHarness(t)
+	s := h.server
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := list.find(ssoTestAccountA)
+	const desktop = "abababababababababababab"
+	const recipient = "alice+claude@singularity-x.ai"
+	a.DesktopInstanceID, a.BrowserProfile = desktop, false
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.ensureBoundManagedAccount(nil, "alice@singularity-x.ai", recipient)
+	if err != nil || id != a.ID {
+		t.Fatal("provision failed", err)
+	}
+	list, err = s.loadClaudeAccounts()
+	if err != nil || !list.find(id).BrowserProfile || list.find(id).DesktopInstanceID != desktop {
+		t.Fatal("profile not preserved")
+	}
+	list.find(id).BrowserProfile = false
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	employee := ssoSession{Accounts: map[string]string{id: recipient}}
+	got, err := s.employeeBrowserAccount(employee, id)
+	if err != nil || !got.BrowserProfile || got.DesktopInstanceID != desktop {
+		t.Fatal("link migration failed", err)
+	}
+	list, err = s.loadClaudeAccounts()
+	if err != nil || !list.find(id).BrowserProfile {
+		t.Fatal("missing persisted profile")
+	}
+}
+
+func TestAccountBrowserActiveLegacyMigration(t *testing.T) {
+	// Run the real launch decision and final isolation check against a fake
+	// guest. No system services, root commands or network namespaces are used.
+	i := strings.Index(linuxAccountDesktop, "desktop_isolated()")
+	if i < 0 {
+		t.Fatal("missing isolation check")
+	}
+	j := strings.Index(linuxAccountDesktop[i:], "sudo systemctl reset-failed")
+	k := strings.LastIndex(linuxAccountDesktop, "desktop_isolated || exit")
+	if j < 0 || k < 0 {
+		t.Fatal("missing migration gate")
+	}
+	gate := strings.NewReplacer("/proc/", "./proc/", "/run/", "./run/", "-S ", "-f ").Replace(linuxAccountDesktop[i : i+j])
+	for _, mode := range []string{"ok", "bad-slice", "bad-netns", "no-relay", "bad-rule"} {
+		t.Run(mode, func(t *testing.T) {
+			script := `set -eu
+route_id=abababababababababababab
+scope=node-$route_id
+unit=desktop-$route_id
+runtime=./run/$unit
+profile=persistent
+action=browser
+state=active
+slice=system.slice
+systemctl() {
+ case "$1 $2" in
+ "is-active --quiet") [[ $state == active ]];;
+ "show --property=MainPID") echo 123;;
+ "show --property=Slice") echo "$slice";;
+ *) exit 7;;
+ esac
+}
+sudo() {
+ case "$1 $2" in
+ "systemctl stop") state=inactive;;
+ "-n ip") [[ $mode != bad-rule ]];;
+ *) exit 8;;
+ esac
+}
+mkdir -p proc/123/ns run/netns run/account-routes/$route_id "$runtime"
+touch proc/123/ns/net "$runtime/account-browser.sock" run/account-routes/$route_id/browser.sock
+ln proc/123/ns/net run/netns/net-$route_id
+printf 'ACCOUNT_BROWSER_ROUTE=%s\0' "$route_id" >proc/123/environ
+echo "0::/cagebrowser.slice/$unit.service" >proc/123/cgroup
+` + gate + `
+[[ $state == inactive ]] || exit 9
+state=active
+[[ $mode == bad-slice ]] || slice=cagebrowser.slice
+[[ $mode == no-relay ]] || touch run/account-routes/$route_id/browser.sock.callback
+[[ $mode != bad-netns ]] || rm run/netns/net-$route_id
+` + linuxAccountDesktop[k:] + `
+echo migrated
+`
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(cmd.Environ(), "mode="+mode)
+			out, err := cmd.CombinedOutput()
+			if mode == "ok" {
+				if err != nil || string(out) != "migrated\n" {
+					t.Fatalf("migration failed: %v %s", err, out)
+				}
+			} else if cmd.ProcessState.ExitCode() != 2 {
+				t.Fatalf("expected fail closed: %v %s", err, out)
+			}
+		})
 	}
 }

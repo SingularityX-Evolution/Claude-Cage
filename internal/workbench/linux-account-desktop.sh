@@ -99,16 +99,28 @@ if [[ $action != browser ]]; then
 else
   [[ $profile == persistent ]]
 fi
-if systemctl is-active --quiet "$unit.service"; then
-  if [[ $scope == node-* ]]; then
-    pid=$(systemctl show --property=MainPID --value "$unit.service")
-    [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/ns/net -ef /run/netns/net-${scope#node-} ]] || exit 2
-    [[ $(systemctl show --property=Slice --value "$unit.service") == cagebrowser.slice ]] || exit 2
+# Reuse a running unit only after checking the actual process and the
+# account relay. The same check gates a fresh launch before releasing the lock.
+desktop_isolated() {
+  [[ $scope == node-* ]] || return 0
+  local route=${scope#node-} pid
+  [[ $route =~ ^[0-9a-f]{24}$ ]] || return 1
+  pid=$(systemctl show --property=MainPID --value "$unit.service") || return 1
+  [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/ns/net -ef /run/netns/net-$route ]] || return 1
+  [[ $(systemctl show --property=Slice --value "$unit.service") == cagebrowser.slice ]] || return 1
+  grep -Fxq "0::/cagebrowser.slice/$unit.service" "/proc/$pid/cgroup" || return 1
+  [[ -S /run/account-routes/$route/browser.sock && -S /run/account-routes/$route/browser.sock.callback ]] || return 1
+  if [[ $profile == persistent ]]; then
+    [[ -S $runtime/account-browser.sock ]] || return 1
+    grep -Fzxq "ACCOUNT_BROWSER_ROUTE=$route" "/proc/$pid/environ" || return 1
   fi
-  if [[ $action != start || ! -f "$runtime/browser-only" ]]; then exit 0; fi
-  # Switch from the standalone browser to Desktop. Both use the existing
-  # Chromium directory and the same network scope.
+  sudo -n ip netns exec "net-$route" iptables -t raw -C OUTPUT -m cgroup --path cagebrowser.slice -d 127.0.0.0/8 -p tcp --syn ! --dport 15302 -j DROP
+}
+if systemctl is-active --quiet "$unit.service"; then
+  if desktop_isolated && [[ $action != start || ! -f "$runtime/browser-only" ]]; then exit 0; fi
+  # Stop only this transient unit. Keep the existing profile and keyring.
   sudo systemctl stop "$unit.service"
+  if systemctl is-active --quiet "$unit.service"; then exit 2; fi
 fi
 sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
 # The controller creates node namespaces. Older administrator-managed
@@ -414,4 +426,5 @@ desktop_start "$runtime" "$unit.service" sudo systemd-run --quiet --collect --un
   --property="ExecStop=/bin/bash /usr/local/lib/desktop-finish.sh $runtime $unit.service" \
   --property=KillMode=control-group --property=PrivateTmp=yes ${props[@]+"${props[@]}"} \
   /usr/bin/dbus-run-session -- /bin/bash "$program" "$base" "$code" "$profile" "$action"
+desktop_isolated || exit 2
 ok=1

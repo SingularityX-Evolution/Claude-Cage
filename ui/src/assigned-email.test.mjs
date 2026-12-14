@@ -211,3 +211,20 @@ test("clipboard failure never sends a fallback paste", async () => {
     assert.equal(nativeCalls, failure === "vnc" ? 1 : 0);
   }
 });
+
+test("explicit host refusal stops copy and paste without fallback or guest actions", async () => {
+  const email = "test@example.com";
+  const writeHost = async () => false;
+  let calls = 0;
+  const unexpected = () => { calls++; return true; };
+  assert.equal(await copyTextWithFallback(email, {
+    writeClipboardFn: writeHost, nav: { clipboard: { writeText: unexpected } },
+  }), false);
+  assert.deepEqual(await copyAssignedEmail({
+    email, writeHost, syncHostClipboard: unexpected, syncGuestClipboard: unexpected,
+  }), { hostCopied: false, guestSynced: false });
+  assert.equal(await pasteAssignedEmail({
+    email, writeHost, syncHostClipboard: unexpected, pasteNative: unexpected,
+  }), false);
+  assert.equal(calls, 0);
+});

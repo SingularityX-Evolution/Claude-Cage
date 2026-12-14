@@ -181,6 +181,24 @@ func (list *claudeAccountList) deleteDesktop(id string) bool {
 	return true
 }
 
+// Register only the account's own private desktop. The guest migrates an
+// active legacy unit under its launch lock when this profile is opened.
+func (list *claudeAccountList) ensureBrowserProfile(id string) (string, error) {
+	a := list.find(id)
+	if a == nil || !validClaudeID(id) || a.Source != "managed" || a.DesktopInstanceID == "default" || a.DesktopDedicatedNetwork {
+		return "", errors.New("请使用独立账号和账号出口创建浏览器")
+	}
+	entry, err := list.createDesktop(id)
+	if err != nil {
+		return "", err
+	}
+	if !validClaudeID(entry.ID) || list.desktopOwner(entry.ID) != a || list.DesktopRedirects[entry.ID] != "" || list.PendingDesktop == entry.ID {
+		return "", errors.New("账号浏览器归属无效")
+	}
+	a.BrowserProfile = true
+	return entry.ID, nil
+}
+
 func (list *claudeAccountList) createDesktop(account string) (desktopEntry, error) {
 	if account == "" {
 		if list.PendingDesktop == "" {
